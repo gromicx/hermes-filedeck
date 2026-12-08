@@ -1,0 +1,4 @@
+name: hermes-filedeck
+version: 0.1.0
+kind: standalone
+description: Scoped workspace browsing, bounded file transfers and opt-in file actions for FileDeck.

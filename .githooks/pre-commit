@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+scanner=$(git config --get filedeck.gitleaksPath || printf '%s' gitleaks)
+if "$scanner" git --help >/dev/null 2>&1; then
+  exec "$scanner" git --staged --redact=100 .
+fi
+exec "$scanner" protect --staged --redact

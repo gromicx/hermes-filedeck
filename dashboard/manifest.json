@@ -1,0 +1,8 @@
+{
+  "name": "hermes-filedeck",
+  "label": "FileDeck für Hermes",
+  "description": "Scoped workspace browsing, bounded file transfers and opt-in file actions.",
+  "icon": "folder",
+  "version": "0.1.0",
+  "api": "plugin_api.py"
+}

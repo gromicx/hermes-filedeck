@@ -1,0 +1,24 @@
+name: Checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: node --check desktop/plugin.js
+      - run: python3 -m py_compile dashboard/plugin_api.py
+      - name: Scan secrets
+        run: |
+          set -eu
+          work=$(mktemp -d)
+          base=https://github.com/gitleaks/gitleaks/releases/download/v8.24.3
+          asset=gitleaks_8.24.3_linux_x64.tar.gz
+          curl --fail --silent --show-error --location "$base/$asset" -o "$work/$asset"
+          curl --fail --silent --show-error --location "$base/gitleaks_8.24.3_checksums.txt" -o "$work/checksums"
+          (cd "$work" && grep "  $asset$" checksums | sha256sum --check && tar -xzf "$asset" gitleaks)
+          "$work/gitleaks" git --log-opts=--all --redact=100 .
