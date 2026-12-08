@@ -1,0 +1,236 @@
+diff --git a/apps/desktop/src/components/pane-shell/tree/adopt-missing.test.ts b/apps/desktop/src/components/pane-shell/tree/adopt-missing.test.ts
+index 6d97615fd2..cc6aa1ee61 100644
+--- a/apps/desktop/src/components/pane-shell/tree/adopt-missing.test.ts
++++ b/apps/desktop/src/components/pane-shell/tree/adopt-missing.test.ts
+@@ -41,6 +41,31 @@ afterEach(() => {
+ })
+ 
+ describe('adoptMissingPanes keeps non-left panes out of sessions', () => {
++  it('adopts an outer edge pane without nesting it in the existing tool rail', () => {
++    disposers.push(registry.register({
++      area: 'panes', id: 'test-edge', title: 'Outer tool', render: () => null,
++      data: { placement: 'right', dockEdge: 'right', dock: { pane: 'terminal', pos: 'right' } }
++    }))
++    $layoutTree.set(DEFAULT_TREE)
++    adoptContributedPanes()
++    const tree = $layoutTree.get()
++    expect(tree?.type).toBe('split')
++    if (tree?.type !== 'split') throw new Error('Expected a split')
++    expect(tree.children.at(-1)).toMatchObject({ type: 'group', panes: ['test-edge'] })
++    expect(findGroupOfPane(tree, 'terminal')?.panes).toContain('terminal')
++    adoptContributedPanes()
++    expect($layoutTree.get()).toBe(tree)
++  })
++
++  it('restores a missing outer edge pane outside a vertical preset', () => {
++    const source = split('row', [QUAD_LIKE_TREE, group(['test-edge'])])
++    const result = adoptMissingPanesFromSource(QUAD_LIKE_TREE, source, id =>
++      id === 'test-edge' ? { dockEdge: 'right', placement: 'right' } : undefined)
++    expect(result).toMatchObject({
++      type: 'split', orientation: 'row', children: [QUAD_LIKE_TREE, { type: 'group', panes: ['test-edge'] }]
++    })
++  })
++
+   it('does not re-insert dismissed default tools into sessions on declareDefaultTree', () => {
+     $dismissedPanes.set(new Set(['terminal', 'review']))
+     $layoutTree.set(
+diff --git a/apps/desktop/src/components/pane-shell/tree/adopt-missing.ts b/apps/desktop/src/components/pane-shell/tree/adopt-missing.ts
+index 9207b19d61..650225835b 100644
+--- a/apps/desktop/src/components/pane-shell/tree/adopt-missing.ts
++++ b/apps/desktop/src/components/pane-shell/tree/adopt-missing.ts
+@@ -6,12 +6,14 @@ import {
+   groupLeafIds,
+   type GroupNode,
+   insertAtGroup,
++  insertAtLayoutEdge,
+   isOutsideChatRow,
+   type LayoutNode
+ } from './model'
+ 
+ export interface AdoptPaneHint {
+   dock?: { pane: string; pos: DropPosition; before?: null | string }
++  dockEdge?: 'left' | 'right'
+   placement?: string
+ }
+ 
+@@ -231,7 +233,13 @@ export function adoptMissingPanesFromSource(
+       continue
+     }
+ 
+-    const placement = hintOf(paneId)?.placement
++    const hint = hintOf(paneId)
++    if (hint?.dockEdge === 'left' || hint?.dockEdge === 'right') {
++      next = insertAtLayoutEdge(next, paneId, hint.dockEdge)
++      have.add(paneId)
++      continue
++    }
++    const placement = hint?.placement
+     const landing =
+       findSiblingTarget(next, source, have, paneId, placement) ??
+       (placement === 'right' ? findPlacementTarget(next, paneId, placement, hintOf) : null) ??
+diff --git a/apps/desktop/src/components/pane-shell/tree/model.ts b/apps/desktop/src/components/pane-shell/tree/model.ts
+index 0550f6f0be..b34b115968 100644
+--- a/apps/desktop/src/components/pane-shell/tree/model.ts
++++ b/apps/desktop/src/components/pane-shell/tree/model.ts
+@@ -252,6 +252,18 @@ export function normalize(node: LayoutNode): LayoutNode | null {
+   return { ...node, children, weights }
+ }
+ 
++/** Add a full-height column at the outside of the layout, not beside a nested group. */
++export function insertAtLayoutEdge(tree: LayoutNode, paneId: string, edge: 'left' | 'right'): LayoutNode {
++  const added = group([paneId])
++  if (tree.type === 'split' && tree.orientation === 'row') {
++    const weight = tree.weights.reduce((sum, current) => sum + current, 0) / tree.children.length
++    return edge === 'left'
++      ? { ...tree, children: [added, ...tree.children], weights: [weight, ...tree.weights] }
++      : { ...tree, children: [...tree.children, added], weights: [...tree.weights, weight] }
++  }
++  return edge === 'left' ? split('row', [added, tree], [1, 3]) : split('row', [tree, added], [3, 1])
++}
++
+ /** Remove a pane wherever it lives. Closing the ACTIVE tab leaves selection on
+  *  the neighbor that fills its slot (right; left when it was last) — same rule
+  *  as terminals and the preview rail. */
+diff --git a/apps/desktop/src/components/pane-shell/tree/renderer/strip-visibility.test.ts b/apps/desktop/src/components/pane-shell/tree/renderer/strip-visibility.test.ts
+index 6ad9a91dee..47012bcf75 100644
+--- a/apps/desktop/src/components/pane-shell/tree/renderer/strip-visibility.test.ts
++++ b/apps/desktop/src/components/pane-shell/tree/renderer/strip-visibility.test.ts
+@@ -43,6 +43,15 @@ describe('the stored choice', () => {
+ // force-visible rule, so hiding a zone that held only a closeable tile left a
+ // surface with no tab, no ✕ and no menu — the "how do I get it back" reports.
+ describe('no dead zone', () => {
++  it('keeps the native tab for an opted-in contribution only while alone', () => {
++    const pane: Contribution = { area: 'panes', id: 'tool', data: { placement: 'right', keepTabWhenAlone: true } }
++    const visible = (shown: string[], mode?: 'never') => tabStripVisibleForZone({
++      active: 'tool', shown, mode, isCollapsePane: () => false, paneFor: id => id === 'tool' ? pane : undefined
++    })
++    expect(visible(['tool'])).toBe(true)
++    expect(visible(['tool'], 'never')).toBe(true)
++    expect(visible(['tool', 'other'], 'never')).toBe(false)
++  })
+   it('keeps the strip for a lone closeable tile even when the zone says never', () => {
+     expect(resolveTabStripVisible({ mode: 'never', shown: [tile()] })).toBe(true)
+   })
+diff --git a/apps/desktop/src/components/pane-shell/tree/renderer/strip-visibility.ts b/apps/desktop/src/components/pane-shell/tree/renderer/strip-visibility.ts
+index 280e767119..7617b5f0ce 100644
+--- a/apps/desktop/src/components/pane-shell/tree/renderer/strip-visibility.ts
++++ b/apps/desktop/src/components/pane-shell/tree/renderer/strip-visibility.ts
+@@ -56,6 +56,7 @@ export function resolveDisplayedGroupPanes(
+ export interface StripPane {
+   /** A tool panel (terminal / logs) that collapses rather than closes. */
+   collapsePane: boolean
++  keepTabWhenAlone?: boolean
+   /** Contribution placement — `'main'` marks a docked tile (session, page,
+    *  preview) as opposed to standing side chrome. */
+   placement?: string
+@@ -102,7 +103,7 @@ function stranded(shown: readonly StripPane[]): boolean {
+ 
+   const [only] = shown
+ 
+-  return only.collapsePane || only.placement === 'main'
++  return only.collapsePane || only.placement === 'main' || only.keepTabWhenAlone === true
+ }
+ 
+ export function resolveTabStripVisible(zone: StripZone): boolean {
+@@ -155,6 +156,7 @@ export function tabStripVisibleForZone(zone: {
+ 
+       return {
+         collapsePane: zone.isCollapsePane(id),
++        keepTabWhenAlone: chrome.keepTabWhenAlone,
+         placement: chrome.placement,
+         uncloseable: chrome.uncloseable
+       }
+diff --git a/apps/desktop/src/components/pane-shell/tree/renderer/track-model.ts b/apps/desktop/src/components/pane-shell/tree/renderer/track-model.ts
+index 5d14014c95..3e42df6521 100644
+--- a/apps/desktop/src/components/pane-shell/tree/renderer/track-model.ts
++++ b/apps/desktop/src/components/pane-shell/tree/renderer/track-model.ts
+@@ -57,6 +57,8 @@ export interface PaneSizing {
+ 
+ /** Chrome behavior flags a pane contributes. Read via `paneChrome`. */
+ interface PaneChrome extends PaneSizing {
++  /** The native tab is this pane's only drag handle. */
++  keepTabWhenAlone?: boolean
+   /** Leaves the grid on narrow viewports; revealed as an edge overlay. */
+   collapsible?: boolean
+   /** A sash drag that would size this pane's zone under this length folds the pane away instead
+diff --git a/apps/desktop/src/components/pane-shell/tree/store.ts b/apps/desktop/src/components/pane-shell/tree/store.ts
+index 1ddd8a7eb0..1bfecd977f 100644
+--- a/apps/desktop/src/components/pane-shell/tree/store.ts
++++ b/apps/desktop/src/components/pane-shell/tree/store.ts
+@@ -32,6 +32,7 @@ import {
+   groupLeafIds,
+   type GroupNode,
+   insertAtGroup,
++  insertAtLayoutEdge,
+   isLayoutNode,
+   type LayoutNode,
+   mergeZonesWithPane as mergeZonesWithPaneOp,
+@@ -1503,7 +1504,7 @@ export function adoptContributedPanes(): void {
+ 
+   const dataOf = (paneId: string) =>
+     panes.find(c => c.id === paneId)?.data as
+-      { defaultCollapsed?: boolean; dock?: PaneDockHint; placement?: string } | undefined
++      { defaultCollapsed?: boolean; dock?: PaneDockHint; dockEdge?: 'left' | 'right'; placement?: string } | undefined
+ 
+   const placementOf = (paneId: string) => dataOf(paneId)?.placement
+   const mainId = panes.find(c => placementOf(c.id) === 'main')?.id
+@@ -1535,6 +1536,12 @@ export function adoptContributedPanes(): void {
+   const have = new Set(allPaneIds(next))
+ 
+   for (const pane of anchorsFirst(missing, id => dataOf(id)?.dock?.pane)) {
++    const edge = dataOf(pane.id)?.dockEdge
++    if (edge === 'left' || edge === 'right') {
++      next = insertAtLayoutEdge(next, pane.id, edge)
++      have.add(pane.id)
++      continue
++    }
+     const landing = resolveAdoptTarget(next, pane.id, dataOf, {
+       defaultPlacement: 'right',
+       have,
+diff --git a/apps/desktop/src/contrib/types.ts b/apps/desktop/src/contrib/types.ts
+index cfa38b2781..46f10382d5 100644
+--- a/apps/desktop/src/contrib/types.ts
++++ b/apps/desktop/src/contrib/types.ts
+@@ -56,7 +56,11 @@ export interface PluginWorkspaceOptions {
+    *  so the statusbar explains per-profile approvals instead of offering the active profile's mode. */
+   approvalScope?: 'per-profile'
+   dock?: { before?: null | string; pane: string; pos: 'bottom' | 'center' | 'left' | 'right' | 'top' }
++  /** Initial full-height column at the layout edge; takes precedence over dock on adoption. */
++  dockEdge?: 'left' | 'right'
+   headerVeto?: boolean
++  /** Preserve the native tab as a drag handle when this pane is alone in a zone. */
++  keepTabWhenAlone?: boolean
+   minWidth?: string
+   onClose?: () => void
+   render: () => ReactNode
+diff --git a/website/docs/developer-guide/desktop-plugin-sdk.md b/website/docs/developer-guide/desktop-plugin-sdk.md
+index 83faaf7882..0bbf8aaa40 100644
+--- a/website/docs/developer-guide/desktop-plugin-sdk.md
++++ b/website/docs/developer-guide/desktop-plugin-sdk.md
+@@ -280,7 +280,7 @@ Import the area constants from the SDK; each area has its own `data` payload.
+ 
+ | Surface | `area` | You provide |
+ |---------|--------|-------------|
+-| Layout pane | `PANES_AREA` (`'panes'`) | `title` + `render` + `data: { placement, dock?, width?, height? }` |
++| Layout pane | `PANES_AREA` (`'panes'`) | `title` + `render` + `data: { placement, dock?, dockEdge?, width?, height? }` |
+ | Full page | `ROUTES_AREA` | `data: { path }` + `render` |
+ | Sidebar nav | `SIDEBAR_NAV_AREA` | `data: { path, label, codicon }` |
+ | Status bar | `STATUSBAR_AREAS.left` / `.right` | `render` (or `data` as `StatusbarItem`) |
+@@ -330,6 +330,17 @@ data: {
+ `'top' | 'bottom' | 'left' | 'right' | 'center'`. Declare a `width`/`height` so
+ the pane doesn't claim half the zone.
+ 
++Use `dockEdge: 'left'` or `'right'` to add a column at the outside of the
++entire layout, rather than next to a pane in a nested split. This takes
++precedence over `dock` when adding a missing pane. It does not move a pane
++that already has a saved location, and an older host can still use `dock` as
++the fallback.
++
++Set `keepTabWhenAlone: true` when a pane relies on its native tab as its only
++layout drag handle. A lone visible pane then keeps its tab even in a zone
++with hidden tabs, just like built-in tool panels. This does not change the
++pane's placement or tab preferences for stacks and other panes.
++
+ Closing the only pane contributed by a plugin disables that plugin, which can
+ be re-enabled from **Capabilities → Plugins**. When a plugin contributes multiple
+ panes, closing one dismisses only that pane and leaves the plugin's other panes,

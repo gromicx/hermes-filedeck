@@ -1,0 +1,1284 @@
+diff --git a/apps/desktop/electron/fixtures/transfer-crash-child.ts b/apps/desktop/electron/fixtures/transfer-crash-child.ts
+new file mode 100644
+index 0000000000..7df18a4806
+--- /dev/null
++++ b/apps/desktop/electron/fixtures/transfer-crash-child.ts
+@@ -0,0 +1,37 @@
++// Synthetic crash partner for plugin-file-transfer-crash.test.ts. The test
++// spawns this script against a temp directory only; no real grants involved.
++//   stage   — begin a staged write, write one chunk, then SIGKILL itself.
++//   recover — begin another write (triggers cold-start recovery) and finish it.
++import fs from 'node:fs'
++import path from 'node:path'
++
++import { createPluginFileTransfers } from '../plugin-file-transfer'
++
++const [mode, dir, registryFile] = process.argv.slice(2)
++const resolve = async (_pluginId: string, _folder: unknown, rel: unknown) => {
++  const target = path.join(dir, String(rel))
++  let stat: fs.Stats | null = null
++  try { stat = await fs.promises.lstat(target) } catch { /* not created yet */ }
++  return { root: dir, parts: String(rel).split('/'), parent: path.dirname(target), entry: target, target, stat }
++}
++const transfers = createPluginFileTransfers(resolve, 'linux', registryFile)
++const report = (value: unknown) => console.log(JSON.stringify(value))
++
++if (mode === 'stage') {
++  const began: any = await transfers.ops.beginWrite('crash-plugin', { op: 'beginWrite', folder: 'f', path: 'downloaded.bin', size: 1024 })
++  if (!began.ok) { report(began); process.exit(1) }
++  const chunked: any = await transfers.ops.writeChunk('crash-plugin', { op: 'writeChunk', id: began.id, offset: 0, data: Buffer.alloc(512, 0x41).toString('base64') })
++  if (!chunked.ok) { report(chunked); process.exit(1) }
++  report({ staged: began.id })
++  process.kill(process.pid, 'SIGKILL')
++} else if (mode === 'recover') {
++  const began: any = await transfers.ops.beginWrite('crash-plugin', { op: 'beginWrite', folder: 'f', path: 'recovered.bin', size: 3 })
++  if (!began.ok) { report(began); process.exit(1) }
++  const chunked: any = await transfers.ops.writeChunk('crash-plugin', { op: 'writeChunk', id: began.id, offset: 0, data: Buffer.from('abc').toString('base64') })
++  const committed: any = await transfers.ops.commitWrite('crash-plugin', { op: 'commitWrite', id: began.id })
++  report({ chunked: chunked.ok, committed })
++  await transfers.close()
++} else {
++  console.error(`Unknown mode: ${mode}`)
++  process.exit(2)
++}
+diff --git a/apps/desktop/electron/fs-ipc.ts b/apps/desktop/electron/fs-ipc.ts
+index 5ca7f73e84..5e2827de65 100644
+--- a/apps/desktop/electron/fs-ipc.ts
++++ b/apps/desktop/electron/fs-ipc.ts
+@@ -47,7 +47,7 @@ export function registerFsIpc({
+ 
+   // `ctx.files`: a plugin's own data folder plus folders the user grants it.
+   // The legacy `~/.hermes` stays protected beside the resolved and default homes.
+-  registerPluginFilesIpc({
++  const pluginFiles = registerPluginFilesIpc({
+     ipcMain,
+     dialog,
+     windowFor: event => BrowserWindow.fromWebContents(event.sender),
+@@ -282,4 +282,6 @@ export function registerFsIpc({
+ 
+     return true
+   })
++
++  return pluginFiles
+ }
+diff --git a/apps/desktop/electron/main.ts b/apps/desktop/electron/main.ts
+index 5646500e7a..79941cdab8 100644
+--- a/apps/desktop/electron/main.ts
++++ b/apps/desktop/electron/main.ts
+@@ -16351,7 +16351,7 @@ ipcMain.on('hermes:logs:renderer-line', (_event, line) => {
+ })
+ 
+ // Local filesystem + plugin-root IPC (readDir/reveal/rename/trash/…) — see fs-ipc.ts.
+-registerFsIpc({
++const pluginFiles = registerFsIpc({
+   hermesHome: HERMES_HOME,
+   isLaunchedProfile: launchedProfiles.homeIsSandboxed,
+   readActiveDesktopProfile,
+@@ -17457,7 +17457,8 @@ app.on('before-quit', event => {
+     sshConnections.size > 0 || sshBootstrapCoordinator.promises().length > 0 || sshTeardowns.hasPending()
+ 
+   const teardownTasks: QuitTeardownTask[] = [
+-    { run: (): Promise<void> => backendShutdown.run(), waitForCompletion: backendNeedsWait }
++    { run: (): Promise<void> => backendShutdown.run(), waitForCompletion: backendNeedsWait },
++    { run: () => pluginFiles.close(), waitForCompletion: true }
+   ]
+ 
+   if (sshNeedsWait) {
+diff --git a/apps/desktop/electron/plugin-file-transfer-batch.test.ts b/apps/desktop/electron/plugin-file-transfer-batch.test.ts
+new file mode 100644
+index 0000000000..24fcecfd8d
+--- /dev/null
++++ b/apps/desktop/electron/plugin-file-transfer-batch.test.ts
+@@ -0,0 +1,110 @@
++import fs from 'node:fs/promises'
++import os from 'node:os'
++import path from 'node:path'
++
++import { afterEach, beforeEach, describe, expect, it } from 'vitest'
++
++import { createPluginFiles, type PluginFiles, type PluginFilesRequest } from './plugin-files'
++
++let root: string, dir: string, files: PluginFiles, folder: string
++const owner = 'transfer-batch-probe'
++const CHUNK = 512 * 1024
++const op = (request: PluginFilesRequest) => files.run(owner, request)
++
++beforeEach(async () => {
++  root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hermes-transfer-batch-')))
++  dir = path.join(root, 'work')
++  await fs.mkdir(dir)
++  files = createPluginFiles({ userDataDir: () => path.join(root, 'app'), protectedRoots: () => [], trashItem: async () => {} })
++  const grant = await files.addGrant(owner, dir)
++  if (!grant.ok) throw Error(grant.message)
++  folder = grant.folder.id
++})
++
++afterEach(async () => {
++  await files.close()
++  await fs.rm(root, { force: true, recursive: true })
++})
++
++async function begin(name: string, size: number) {
++  const result = await op({ op:'beginWrite', folder, path:name, size })
++  expect(result).toMatchObject({ ok:true })
++  return result as unknown as { id:string }
++}
++
++describe.skipIf(process.platform !== 'linux')('parallel stages and folder semantics', () => {
++  it('runs two staged writes concurrently and publishes each independently', async () => {
++    const a = Buffer.alloc(CHUNK * 2, 0x11)
++    const b = Buffer.alloc(CHUNK + 7, 0x22)
++    const ida = (await begin('parallel-a.bin', a.length)).id
++    const idb = (await begin('parallel-b.bin', b.length)).id
++    expect(await op({op:'writeChunk',id:ida,offset:0,data:a.subarray(0,CHUNK).toString('base64')})).toEqual({ok:true,received:CHUNK})
++    expect(await op({op:'writeChunk',id:idb,offset:0,data:b.subarray(0,CHUNK).toString('base64')})).toEqual({ok:true,received:CHUNK})
++    expect(await op({op:'writeChunk',id:ida,offset:CHUNK,data:a.subarray(CHUNK).toString('base64')})).toEqual({ok:true,received:a.length})
++    expect(await op({op:'writeChunk',id:idb,offset:CHUNK,data:b.subarray(CHUNK).toString('base64')})).toEqual({ok:true,received:b.length})
++    expect(await op({op:'commitWrite',id:ida})).toEqual({ok:true,size:a.length})
++    expect(await op({op:'commitWrite',id:idb})).toEqual({ok:true,size:b.length})
++    expect((await fs.readFile(path.join(dir,'parallel-a.bin'))).equals(a)).toBe(true)
++    expect((await fs.readFile(path.join(dir,'parallel-b.bin'))).equals(b)).toBe(true)
++    expect((await fs.readdir(dir)).sort()).toEqual(['parallel-a.bin','parallel-b.bin'])
++  })
++
++  it('isolates an abort from the other in-flight stage', async () => {
++    const a = Buffer.alloc(CHUNK * 2, 0x33)
++    const b = Buffer.alloc(CHUNK, 0x44)
++    const ida = (await begin('aborted.bin', a.length)).id
++    const idb = (await begin('peer.bin', b.length)).id
++    expect(await op({op:'writeChunk',id:ida,offset:0,data:a.subarray(0,CHUNK).toString('base64')})).toEqual({ok:true,received:CHUNK})
++    expect(await op({op:'abortWrite',id:ida})).toEqual({ok:true})
++    expect(await op({op:'writeChunk',id:idb,offset:0,data:b.toString('base64')})).toEqual({ok:true,received:CHUNK})
++    expect(await op({op:'commitWrite',id:idb})).toEqual({ok:true,size:CHUNK})
++    expect((await fs.readFile(path.join(dir,'peer.bin'))).equals(b)).toBe(true)
++    await expect(fs.stat(path.join(dir,'aborted.bin'))).rejects.toMatchObject({code:'ENOENT'})
++    expect((await fs.readdir(dir)).sort()).toEqual(['peer.bin'])
++  })
++
++  it('caps concurrent stages at eight and cleans up after aborting all', async () => {
++    const ids: string[] = []
++    for (let index=0; index<8; index++) ids.push((await begin(`cap-${index}.bin`, 4)).id)
++    expect(await op({op:'beginWrite',folder,path:'cap-8.bin',size:4})).toMatchObject({ok:false,error:'invalid-op'})
++    expect(await op({op:'list',folder,path:''})).toMatchObject({ok:true,entries:[]})
++    for (const id of ids) expect(await op({op:'abortWrite',id})).toEqual({ok:true})
++    expect((await fs.readdir(dir)).sort()).toEqual([])
++  })
++
++  it('resolves subfolder paths inside the grant on read and write', async () => {
++    await fs.mkdir(path.join(dir,'Unterordner'))
++    const source = Buffer.alloc(CHUNK + 88 * 1024, 0x55)
++    await fs.writeFile(path.join(dir,'Unterordner','source.bin'),source)
++    const seen: Buffer[] = []
++    let offset=0, version: string | undefined
++    while(offset<source.length) {
++      const read=await op({op:'readChunk',folder,path:'Unterordner/source.bin',offset,version})
++      expect(read).toMatchObject({ok:true,size:source.length})
++      const reply=read as unknown as { data:string; version:string }
++      version=reply.version
++      const block=Buffer.from(reply.data,'base64')
++      seen.push(block)
++      offset+=block.length
++    }
++    expect(Buffer.concat(seen).equals(source)).toBe(true)
++    const {id} = await begin('Unterordner/dest.bin', source.length)
++    offset=0
++    for (const block of seen) {
++      expect(await op({op:'writeChunk',id,offset,data:block.toString('base64')})).toEqual({ok:true,received:offset+block.length})
++      offset+=block.length
++    }
++    expect(await op({op:'commitWrite',id})).toEqual({ok:true,size:source.length})
++    expect((await fs.readFile(path.join(dir,'Unterordner','dest.bin'))).equals(source)).toBe(true)
++    const listing=await op({op:'list',folder,path:''}) as unknown as {entries:{name:string}[]}
++    expect(listing.entries.map((entry)=>entry.name).sort()).toEqual(['Unterordner'])
++    const sub=await op({op:'list',folder,path:'Unterordner'}) as unknown as {entries:{name:string}[]}
++    expect(sub.entries.map((entry)=>entry.name).sort()).toEqual(['dest.bin','source.bin'])
++  })
++
++  it('refuses missing subfolders on both sides without creating anything', async () => {
++    expect(await op({op:'beginWrite',folder,path:'Fehlt/dest.bin',size:4})).toMatchObject({ok:false,error:'not-found'})
++    expect(await op({op:'readChunk',folder,path:'Fehlt/source.bin',offset:0})).toMatchObject({ok:false,error:'not-found'})
++    expect((await fs.readdir(dir)).sort()).toEqual([])
++  })
++})
+diff --git a/apps/desktop/electron/plugin-file-transfer-crash.test.ts b/apps/desktop/electron/plugin-file-transfer-crash.test.ts
+new file mode 100644
+index 0000000000..ed5fe558e2
+--- /dev/null
++++ b/apps/desktop/electron/plugin-file-transfer-crash.test.ts
+@@ -0,0 +1,71 @@
++// Cold-start behavior after a hard kill: a staged download write leaves a
++// recorded staging file, and the next staged write in a fresh process removes
++// exactly that dead-owner file — and nothing else. Synthetic data, temp dirs.
++import { spawn } from 'node:child_process'
++import fs from 'node:fs'
++import os from 'node:os'
++import path from 'node:path'
++import { fileURLToPath } from 'node:url'
++import { afterEach, describe, expect, it } from 'vitest'
++
++const here = path.dirname(fileURLToPath(import.meta.url))
++const child = path.join(here, 'fixtures', 'transfer-crash-child.ts')
++
++function run(mode: string, dir: string, registry: string) {
++  return new Promise<{ code: number | null; signal: string | null; lines: any[] }>((resolve, reject) => {
++    // --import tsx keeps the script in this process, so the self-kill reaches
++    // the test as a signal (the tsx CLI wrapper would mask it as exit 137).
++    const proc = spawn(process.execPath, ['--import', 'tsx', child, mode, dir, registry], { stdio: ['ignore', 'pipe', 'pipe'] })
++    let out = ''
++    proc.stdout.on('data', (chunk) => { out += chunk })
++    proc.stderr.on('data', (chunk) => { out += chunk })
++    proc.on('error', reject)
++    proc.on('close', (code, signal) => resolve({
++      code,
++      signal,
++      lines: out.split('\n').filter((line) => line.startsWith('{')).map((line) => JSON.parse(line)),
++    }))
++  })
++}
++
++describe.skipIf(process.platform !== 'linux')('staged download writes survive a hard kill', () => {
++  let dir: string
++  let registry: string
++
++  afterEach(() => {
++    fs.rmSync(dir, { force: true, recursive: true })
++    fs.rmSync(registry, { force: true })
++  })
++
++  it('records staging, and the next write removes dead-owner leftovers only', async () => {
++    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'filedeck-crash-child-'))
++    registry = path.join(os.tmpdir(), `filedeck-crash-registry-${Date.now()}.json`)
++    // Decoys that recovery must never touch: a regular file and an unrecorded
++    // staging-prefixed file (no blanket prefix deletion).
++    const regular = 'wichtig.txt'
++    const decoy = '.hermes-plugin-transfer-000000000000000000000000000000000000000000000000decoy'
++    fs.writeFileSync(path.join(dir, regular), 'unrelated')
++    fs.writeFileSync(path.join(dir, decoy), 'unrecorded')
++
++    const staged = await run('stage', dir, registry)
++    expect(staged.signal).toBe('SIGKILL')
++    const leftovers = fs.readdirSync(dir).filter((name) => name.startsWith('.hermes-plugin-transfer-') && name !== decoy)
++    expect(leftovers).toHaveLength(1)
++    const entries = JSON.parse(fs.readFileSync(registry, 'utf8')).entries
++    expect(entries).toHaveLength(1)
++    expect(entries[0].name).toBe(leftovers[0])
++
++    const recovered = await run('recover', dir, registry)
++    expect(recovered.code).toBe(0)
++    expect(recovered.lines[0]).toMatchObject({ chunked: true, committed: { ok: true, size: 3 } })
++    // The crash leftover is gone, the committed file is intact, and both
++    // decoys survived recovery untouched.
++    expect(fs.existsSync(path.join(dir, entries[0].name))).toBe(false)
++    expect(fs.readFileSync(path.join(dir, 'recovered.bin')).toString()).toBe('abc')
++    expect(fs.readFileSync(path.join(dir, regular)).toString()).toBe('unrelated')
++    expect(fs.readFileSync(path.join(dir, decoy)).toString()).toBe('unrecorded')
++    const remaining = fs.readdirSync(dir).filter((name) => name.startsWith('.hermes-plugin-transfer-'))
++    expect(remaining).toEqual([decoy])
++    expect(JSON.parse(fs.readFileSync(registry, 'utf8')).entries).toHaveLength(0)
++  }, 30_000)
++})
+diff --git a/apps/desktop/electron/plugin-file-transfer-large.test.ts b/apps/desktop/electron/plugin-file-transfer-large.test.ts
+new file mode 100644
+index 0000000000..d3db0fb0ee
+--- /dev/null
++++ b/apps/desktop/electron/plugin-file-transfer-large.test.ts
+@@ -0,0 +1,163 @@
++// Opt-in 1-GiB acceptance for the client transfer path (FILEDECK_LARGE_TRANSFER=1).
++// Exercises the real host ops at the exact limit on every available local
++// filesystem cell, plus the over-limit refusals and the staged-write platform
++// gate. The normal suite stays fast because these cells are skipped by default.
++import { createHash } from 'node:crypto'
++import fs from 'node:fs'
++import fsPromises from 'node:fs/promises'
++import os from 'node:os'
++import path from 'node:path'
++import { pipeline } from 'node:stream/promises'
++
++import { afterEach, beforeEach, describe, expect, it } from 'vitest'
++
++import { createPluginFiles, type PluginFiles, type PluginFilesRequest } from './plugin-files'
++import { createPluginFileTransfers } from './plugin-file-transfer'
++
++const GIB = 1024 ** 3
++const owner = 'transfer-large-probe'
++const enabled = process.env.FILEDECK_LARGE_TRANSFER === '1'
++
++const sha256 = async (file: string) => {
++  const hash = createHash('sha256')
++  await pipeline(fs.createReadStream(file), hash)
++  return hash.digest('hex')
++}
++
++// Deterministic, per-block varied content without a billion-iteration loop.
++async function writePatterned(file: string, bytes: number, seed: number) {
++  const block = Buffer.alloc(1024 * 1024)
++  const view = new Uint32Array(block.buffer, block.byteOffset, block.byteLength / 4)
++  const handle = await fsPromises.open(file, 'w')
++  try {
++    for (let offset = 0; offset < bytes; offset += block.length) {
++      const round = offset / block.length
++      for (let i = 0; i < view.length; i++) {
++        view[i] = (Math.imul(i + 1, 2654435761) ^ Math.imul(round + 1, seed)) >>> 0
++      }
++      await handle.write(block, 0, Math.min(block.length, bytes - offset), offset)
++    }
++  } finally {
++    await handle.close()
++  }
++}
++
++const FS_NAMES = new Map<number, string>([
++  [0xef53, 'ext4'],
++  [0x01021994, 'tmpfs'],
++  [0x584b53b6, 'btrfs'],
++  [0x9123683e, 'btrfs'],
++  [0x4d44, 'msdos'],
++  [0x5346544e, 'ntfs'],
++])
++
++const describeFs = (base: string) => {
++  try {
++    const type = Number(fs.statfsSync(base).type)
++    return FS_NAMES.get(type) ?? `fs-type-0x${type.toString(16)}`
++  } catch {
++    return 'unknown'
++  }
++}
++
++// The tmpfs cell only when /tmp is a roomy tmpfs and distinct from the default
++// temp directory. /dev/shm is never a cell: /dev is a protected system root.
++const tmpfsCell = (() => {
++  if (process.platform !== 'linux') return null
++  const base = '/tmp'
++  try {
++    const stats = fs.statfsSync(base)
++    if (Number(stats.type) !== 0x01021994 || fs.realpathSync(base) === fs.realpathSync(os.tmpdir())) return null
++    return stats.bsize * stats.bavail >= 4 * GIB ? base : null
++  } catch {
++    return null
++  }
++})()
++
++const bases = [fs.realpathSync(os.tmpdir()), ...(tmpfsCell ? [tmpfsCell] : [])]
++
++describe.skipIf(!enabled)('1-GiB transfer acceptance', () => {
++  for (const base of bases) {
++    describe(`filesystem ${describeFs(base)} (${base})`, () => {
++      let root: string, dir: string, files: PluginFiles, folder: string
++      const op = (request: PluginFilesRequest) => files.run(owner, request)
++
++      beforeEach(async () => {
++        root = await fsPromises.realpath(await fsPromises.mkdtemp(path.join(base, 'hermes-transfer-large-')))
++        dir = path.join(root, 'work')
++        await fsPromises.mkdir(dir)
++        files = createPluginFiles({
++          userDataDir: () => path.join(root, 'app'),
++          protectedRoots: () => [],
++          trashItem: async () => {},
++        })
++        const grant = await files.addGrant(owner, dir)
++        if (!grant.ok) throw Error(grant.message)
++        folder = (grant as { folder: { id: string } }).folder.id
++      })
++
++      afterEach(async () => {
++        await files.close()
++        await fsPromises.rm(root, { force: true, recursive: true })
++      })
++
++      it('moves exactly 1 GiB through chunk ops and publishes it byte-exactly', async () => {
++        await writePatterned(path.join(dir, 'source.bin'), GIB, 0x9e3779b9)
++        let offset = 0, version: string | undefined, id: string | undefined, total = 0
++        for (;;) {
++          const read = await op({ op: 'readChunk', folder, path: 'source.bin', offset, version }) as {
++            ok?: boolean; size?: number; version?: string; data?: string; error?: string
++          }
++          expect(read.ok, JSON.stringify(read)).toBe(true)
++          total = read.size!
++          expect(total).toBe(GIB)
++          version = read.version
++          if (id === undefined) {
++            const started = await op({ op: 'beginWrite', folder, path: 'dest.bin', size: total }) as { ok?: boolean; id: string }
++            expect(started.ok).toBe(true)
++            id = started.id
++          }
++          const data = Buffer.from(read.data!, 'base64')
++          expect(data.length).toBeGreaterThan(0)
++          expect(await op({ op: 'writeChunk', id, offset, data: read.data! })).toEqual({ ok: true, received: offset + data.length })
++          offset += data.length
++          if (offset >= total) break
++        }
++        expect(offset).toBe(GIB)
++        expect(await op({ op: 'commitWrite', id })).toEqual({ ok: true, size: GIB })
++        expect(await sha256(path.join(dir, 'source.bin'))).toBe(await sha256(path.join(dir, 'dest.bin')))
++        expect((await fsPromises.readdir(dir)).sort()).toEqual(['dest.bin', 'source.bin'])
++      }, 900_000)
++
++      it('refuses one byte over the limit before staging anything', async () => {
++        const over = path.join(dir, 'over.bin')
++        const handle = await fsPromises.open(over, 'w')
++        try {
++          await handle.truncate(GIB + 1)
++        } finally {
++          await handle.close()
++        }
++        expect(await op({ op: 'readChunk', folder, path: 'over.bin', offset: 0 })).toMatchObject({ ok: false, error: 'too-large' })
++        expect(await op({ op: 'beginWrite', folder, path: 'never.bin', size: GIB + 1 })).toMatchObject({ ok: false, error: 'too-large' })
++        expect((await fsPromises.readdir(dir)).sort()).toEqual(['over.bin'])
++      })
++    })
++  }
++})
++
++describe('staged-write platform gate', () => {
++  for (const platform of ['win32', 'darwin'] as const) {
++    it(`refuses a staged write on ${platform} before touching the folder`, async () => {
++      const transfers = createPluginFileTransfers(
++        (async () => { throw Error('resolve must not run') }) as never,
++        platform,
++      )
++      try {
++        expect(await transfers.ops.beginWrite(owner, { op: 'beginWrite', folder: 'g', path: 'x.bin', size: 4 }))
++          .toMatchObject({ ok: false, error: 'invalid-op' })
++      } finally {
++        await transfers.close()
++      }
++    })
++  }
++})
+\ No newline at end of file
+diff --git a/apps/desktop/electron/plugin-file-transfer.test.ts b/apps/desktop/electron/plugin-file-transfer.test.ts
+new file mode 100644
+index 0000000000..5e570559e5
+--- /dev/null
++++ b/apps/desktop/electron/plugin-file-transfer.test.ts
+@@ -0,0 +1,106 @@
++import fs from 'node:fs/promises'
++import os from 'node:os'
++import path from 'node:path'
++
++import { afterEach, beforeEach, describe, expect, it } from 'vitest'
++
++import { createPluginFiles, type PluginFiles, type PluginFilesRequest } from './plugin-files'
++
++let root: string, dir: string, files: PluginFiles, folder: string
++const owner = 'transfer-probe'
++const chunk = Buffer.from([0, 0xff, 0xa2, 0x10]).toString('base64')
++const op = (request: PluginFilesRequest) => files.run(owner, request)
++
++beforeEach(async () => {
++  root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hermes-transfer-')))
++  dir = path.join(root, 'work')
++  await fs.mkdir(dir)
++  files = createPluginFiles({ userDataDir: () => path.join(root, 'app'), protectedRoots: () => [], trashItem: async () => {} })
++  const grant = await files.addGrant(owner, dir)
++  if (!grant.ok) throw Error(grant.message)
++  folder = grant.folder.id
++})
++
++afterEach(async () => {
++  await files.close()
++  await fs.rm(root, { force: true, recursive: true })
++})
++
++async function begin(name: string, size: number) {
++  const result = await op({ op:'beginWrite', folder, path:name, size })
++  expect(result).toMatchObject({ ok:true })
++  return result as unknown as { id:string }
++}
++
++describe.skipIf(process.platform !== 'linux')('scoped binary transfer', () => {
++  it('copies over the old limit from independently verified binary chunks and atomically publishes', async () => {
++    const source = Buffer.alloc(17 * 1024 * 1024 + 19, 0x87)
++    source.set([0,255,42],0)
++    await fs.writeFile(path.join(dir,'source.bin'),source)
++    const {id} = await begin('dest.bin',source.length)
++    expect(await op({op:'commitWrite',id})).toMatchObject({ok:false,error:'invalid-op'})
++    let offset=0, version: string | undefined
++    while(offset<source.length) {
++      const read=await op({op:'readChunk',folder,path:'source.bin',offset,version})
++      expect(read).toMatchObject({ok:true,size:source.length})
++      const reply=read as unknown as { data:string; version:string }
++      version=reply.version
++      const received=offset+Buffer.from(reply.data,'base64').length
++      expect(received).toBeGreaterThan(offset)
++      expect(await op({op:'writeChunk',id,offset,data:reply.data})).toEqual({ok:true,received})
++      offset=received
++    }
++    await expect(fs.stat(path.join(dir,'dest.bin'))).rejects.toMatchObject({code:'ENOENT'})
++    expect(await op({op:'commitWrite',id})).toEqual({ok:true,size:source.length})
++    expect((await fs.readFile(path.join(dir,'dest.bin'))).equals(source)).toBe(true)
++    expect((await fs.readdir(dir)).sort()).toEqual(['dest.bin','source.bin'])
++  })
++
++  it('does not replace a competing destination; a fresh transfer can retry', async () => {
++    const first=await begin('copy.bin',4)
++    await op({op:'writeChunk',id:first.id,offset:0,data:chunk})
++    await fs.writeFile(path.join(dir,'copy.bin'),'untouched',{flag:'wx'})
++    expect(await op({op:'commitWrite',id:first.id})).toMatchObject({ok:false,error:'exists'})
++    expect(await fs.readFile(path.join(dir,'copy.bin'),'utf8')).toBe('untouched')
++    expect(await fs.readdir(dir)).toEqual(['copy.bin'])
++    const fresh=await begin('retry.bin',4)
++    expect(await op({op:'writeChunk',id:fresh.id,offset:0,data:chunk})).toMatchObject({ok:true})
++    expect(await op({op:'commitWrite',id:fresh.id})).toMatchObject({ok:true})
++    expect((await fs.readFile(path.join(dir,'retry.bin'))).toString('base64')).toBe(chunk)
++  })
++
++  it('binds a handle to its plugin, cleans up abort and revoke, and hides staging names', async () => {
++    let {id}=await begin('blocked.bin',4)
++    const [stage]=await fs.readdir(dir)
++    expect(await op({op:'list',folder,path:''})).toMatchObject({ok:true,entries:[]})
++    expect(await op({op:'readChunk',folder,path:stage,offset:0})).toMatchObject({ok:false,error:'protected'})
++    expect(await files.run('another-plugin',{op:'abortWrite',id})).toMatchObject({ok:false,error:'not-granted'})
++    expect(await op({op:'writeChunk',id,offset:1,data:chunk})).toMatchObject({ok:false,error:'invalid-op'})
++    expect(await op({op:'writeChunk',id,offset:0,data:chunk})).toEqual({ok:true,received:4})
++    expect(await op({op:'abortWrite',id})).toEqual({ok:true})
++    expect(await fs.readdir(dir)).toEqual([])
++    ;({id}=await begin('blocked.bin',4))
++    await files.revoke(owner,folder)
++    expect(await op({op:'commitWrite',id})).toMatchObject({ok:false,error:'not-granted'})
++    expect(await fs.readdir(dir)).toEqual([])
++  })
++
++  it('refuses a second chunk after the source version changes', async () => {
++    const source=path.join(dir,'versioned.bin')
++    await fs.writeFile(source,Buffer.alloc(1024 ** 2))
++    const first=await op({op:'readChunk',folder,path:'versioned.bin',offset:0})
++    expect(first).toMatchObject({ok:true})
++    await fs.writeFile(source,Buffer.alloc(1024 ** 2+1, 0x36))
++    expect(await op({op:'readChunk',folder,path:'versioned.bin',offset:524288,
++      version:(first as unknown as {version:string}).version})).toMatchObject({ok:false,error:'folder-changed'})
++  })
++
++  it('cleans abandoned stages on shutdown and refuses new transfers after it', async () => {
++    const {id}=await begin('unpublished.bin',4)
++    expect(await op({op:'writeChunk',id,offset:0,data:chunk})).toMatchObject({ok:true})
++    await files.close()
++    expect(await fs.readdir(dir)).toEqual([])
++    expect(await op({op:'beginWrite',folder,path:'after-close.bin',size:4})).toMatchObject({ok:false,error:'invalid-op'})
++    expect(await op({op:'commitWrite',id})).toMatchObject({ok:false,error:'not-granted'})
++  })
++})
+diff --git a/apps/desktop/electron/plugin-file-transfer.ts b/apps/desktop/electron/plugin-file-transfer.ts
+new file mode 100644
+index 0000000000..a5854f8d3d
+--- /dev/null
++++ b/apps/desktop/electron/plugin-file-transfer.ts
+@@ -0,0 +1,356 @@
++// Bounded binary I/O through the existing folder-grant resolver. A staged
++// write never exposes a partial file under the user-selected destination.
++// Staging is recorded in a registry outside the granted folder; a later
++// startup removes files whose recorded owner is provably dead, and nothing
++// else. Unrecorded files are never touched.
++import { createHash, randomBytes } from 'node:crypto'
++import fs from 'node:fs'
++import type { FileHandle } from 'node:fs/promises'
++import path from 'node:path'
++
++import type { PluginFileOpsDeps } from './plugin-files-ops'
++import { fail, lstatOrNull, realpathOrNull, refuse, refuseSensitive } from './plugin-files-ops'
++
++export const TRANSFER_PREFIX = '.hermes-plugin-transfer-'
++const CHUNK = 512 * 1024
++const LIMIT = 1024 ** 3
++const B64_LIMIT = Math.ceil(CHUNK / 3) * 4
++const STAGE_COUNT = 8
++const IDLE_MS = 60_000
++const REGISTRY_CAP = 256
++const RECOVERY_GRACE = 7 * 86400
++const { O_RDONLY, O_NOFOLLOW, O_DIRECTORY, O_NONBLOCK } = fs.constants
++
++export type PluginTransferRequest =
++  | { op: 'readChunk'; folder: string; path: string; offset: number; version?: string }
++  | { op: 'beginWrite'; folder: string; path: string; size: number }
++  | { op: 'writeChunk'; id: string; offset: number; data: string }
++  | { op: 'commitWrite' | 'abortWrite'; id: string }
++
++interface Stage {
++  owner: string
++  folder: string
++  relative: string
++  parent: string
++  directory: FileHandle
++  part: FileHandle
++  temporary: string
++  size: number
++  received: number
++  running: boolean
++  closed: boolean
++  timer?: ReturnType<typeof setTimeout>
++  done?: Promise<void>
++}
++
++// One staged file per creating process. Recovery deletes a file only when
++// the recorded owner is provably dead and the inode still matches exactly.
++interface StageRecord {
++  key: string
++  owner: string
++  folder: string
++  relative: string
++  parent: string
++  name: string
++  dev: number
++  ino: number
++  pid: number
++  starttime: number
++  boot: string
++  created: number
++}
++
++const int = (value: unknown, limit: number): value is number =>
++  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= limit
++const identity = (a: fs.Stats, b: fs.Stats) => a.dev === b.dev && a.ino === b.ino
++const stamp = (s: fs.BigIntStats) => createHash('sha256')
++  .update([s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join(':')).digest('hex')
++const fdPath = (fd: FileHandle, name: string) => `/proc/self/fd/${fd.fd}/${name}`
++
++export function createPluginFileTransfers(resolve: PluginFileOpsDeps['resolve'], platform: NodeJS.Platform, registryFile?: string) {
++  const stages = new Map<string, Stage>()
++  const starts = new Set<Promise<unknown>>()
++  let closing = false
++  let recovered = false
++  let boot: string | undefined
++
++  const currentBoot = () => {
++    if (boot === undefined) {
++      try { boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() }
++      catch { boot = '' }
++    }
++    return boot
++  }
++  const starttime = (pid: number) => {
++    try {
++      const rest = fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1]
++      return Number(rest.split(' ')[19])
++    } catch { return -1 }
++  }
++  const ownerAlive = (rec: StageRecord) => {
++    // Deletion needs proof: the same process, an unknown boot, or a missing
++    // process table all count as "not proven dead".
++    if (rec.pid === process.pid) return true
++    const current = currentBoot()
++    if (!current) return true
++    if (rec.boot !== current) return false
++    if (!fs.existsSync(`/proc/${rec.pid}`)) return false
++    return rec.starttime === starttime(rec.pid)
++  }
++  const readRegistry = (): StageRecord[] => {
++    if (!registryFile) return []
++    let raw: string
++    try { raw = fs.readFileSync(registryFile, 'utf8') } catch { return [] }
++    try {
++      const entries = JSON.parse(raw).entries
++      if (!Array.isArray(entries) || entries.length > REGISTRY_CAP) throw new Error('Invalid recovery registry')
++      return entries
++    } catch {
++      try { fs.renameSync(registryFile, `${registryFile}.corrupt-${Date.now()}`) } catch { /* Keep going. */ }
++      return []
++    }
++  }
++  const writeRegistry = (entries: StageRecord[]) => {
++    if (!registryFile) return
++    const directory = path.dirname(registryFile)
++    const temporary = path.join(directory, `.transfer-registry-${randomBytes(6).toString('hex')}.tmp`)
++    try {
++      fs.mkdirSync(directory, { recursive: true })
++      const fd = fs.openSync(temporary, 'wx', 0o600)
++      try {
++        fs.writeFileSync(fd, JSON.stringify({ version: 1, entries: entries.slice(-REGISTRY_CAP) }))
++        fs.fsyncSync(fd)
++      } finally { fs.closeSync(fd) }
++      fs.renameSync(temporary, registryFile)
++    } catch {
++      try { fs.unlinkSync(temporary) } catch { /* Keep going. */ }
++    }
++  }
++  const recordStage = (rec: StageRecord) => {
++    writeRegistry([...readRegistry().filter((item) => item && item.key !== rec.key), rec])
++  }
++  const forgetStage = (key: string) => {
++    writeRegistry(readRegistry().filter((item) => !item || item.key !== key))
++  }
++  const valid = (rec: unknown): rec is StageRecord => {
++    const item = rec as StageRecord
++    return !!item && typeof item.key === 'string' && typeof item.owner === 'string' &&
++      typeof item.folder === 'string' && typeof item.relative === 'string' && typeof item.parent === 'string' &&
++      typeof item.name === 'string' && typeof item.boot === 'string' && Number.isSafeInteger(item.pid) &&
++      Number.isSafeInteger(item.starttime) && Number.isSafeInteger(item.dev) && Number.isSafeInteger(item.ino) &&
++      typeof item.created === 'number'
++  }
++
++  async function recover() {
++    if (platform !== 'linux' || !registryFile) return
++    const kept: StageRecord[] = []
++    for (const rec of readRegistry()) {
++      if (!valid(rec)) continue
++      if (ownerAlive(rec)) { kept.push(rec); continue }
++      try {
++        // Only folders that are still granted are reachable; the recorded
++        // inode must still match, so a reused name is never deleted.
++        const target = await resolve(rec.owner, rec.folder, rec.relative)
++        if (target.parent !== rec.parent) continue
++        const directory = await fs.promises.open(rec.parent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
++        try {
++          const staged = await lstatOrNull(fdPath(directory, rec.name))
++          if (!staged?.isFile() || staged.nlink !== 1 || staged.dev !== rec.dev || staged.ino !== rec.ino) continue
++          await fs.promises.unlink(fdPath(directory, rec.name))
++        } finally { await directory.close() }
++      } catch {
++        // Unreachable now (grant revoked or folder gone): retry within grace.
++        if (Date.now() / 1000 - rec.created < RECOVERY_GRACE) kept.push(rec)
++      }
++    }
++    writeRegistry(kept)
++  }
++
++  async function dispose(id: string, stage: Stage) {
++    if (stage.closed) return
++    stage.closed = true
++    clearTimeout(stage.timer)
++    stages.delete(id)
++    await stage.done
++    const stagedPath = fdPath(stage.directory, stage.temporary)
++    let removed = false
++    try {
++      const current = await lstatOrNull(stagedPath)
++      if (!current) removed = true
++      else if (identity(current, await stage.part.stat())) {
++        await fs.promises.unlink(stagedPath)
++        removed = true
++      }
++    } catch { /* The stage is closed even when its filesystem is gone. */ }
++    await Promise.allSettled([stage.part.close(), stage.directory.close()])
++    // A stage that could not be removed keeps its record; the next startup
++    // retries it once this process is gone.
++    if (removed) forgetStage(id)
++  }
++
++  function arm(id: string, stage: Stage) {
++    clearTimeout(stage.timer)
++    stage.timer = setTimeout(() => void dispose(id, stage), IDLE_MS)
++    stage.timer.unref()
++  }
++
++  async function readChunk(owner: string, req: Extract<PluginTransferRequest, { op: 'readChunk' }>) {
++    if (!int(req.offset,LIMIT) || (req.offset !== 0 && !req.version) ||
++        (req.version !== undefined && (typeof req.version !== 'string' || !/^[0-9a-f]{64}$/.test(req.version))))
++      return fail('invalid-op', 'Expected a byte offset and the original file version.')
++    const resolved = await resolve(owner,req.folder,req.path)
++    refuseSensitive(resolved.entry,resolved.target)
++    if (!resolved.stat?.isFile() || resolved.stat.nlink !== 1)
++      return fail('not-a-file','Expected a singly linked regular file.')
++    const handle = await fs.promises.open(resolved.target,O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
++    try {
++      const checked = await handle.stat()
++      if (!identity(checked,resolved.stat) || checked.nlink !== 1 || !checked.isFile() ||
++          await realpathOrNull(resolved.target) !== resolved.target)
++        return fail('outside-folder','The file changed while opening it.')
++      const before = await handle.stat({bigint:true})
++      const size = Number(before.size)
++      if (!int(size,LIMIT)) return fail('too-large','File exceeds the 1 GiB transfer limit.')
++      const version = stamp(before)
++      if (req.offset>size || (req.version && req.version!==version))
++        return fail('folder-changed','The file changed during the transfer.')
++      const data = Buffer.alloc(Math.min(CHUNK,size-req.offset))
++      let read = 0
++      while (read < data.length) {
++        const {bytesRead} = await handle.read(data,read,data.length-read,req.offset+read)
++        if (!bytesRead) break
++        read+=bytesRead
++      }
++      const verified = await resolve(owner,req.folder,req.path)
++      if (!verified.stat || !identity(verified.stat,checked) || verified.stat.nlink!==1 ||
++          read!==data.length || stamp(await handle.stat({bigint:true}))!==version)
++        return fail('folder-changed','The file changed during the transfer.')
++      return {ok:true as const, size, version, data:data.toString('base64')}
++    } finally { await handle.close() }
++  }
++
++  async function beginWrite(owner: string, req: Extract<PluginTransferRequest, { op: 'beginWrite' }>) {
++    if (platform !== 'linux') return fail('invalid-op','Staged file writes require Linux in this build.')
++    if (closing) return fail('invalid-op','The application is closing.')
++    if (!recovered) {
++      recovered = true
++      try { await recover() } catch { /* Recovery must never block a write. */ }
++    }
++    if (!int(req.size,LIMIT)) return fail('too-large','Invalid size or file exceeds 1 GiB.')
++    if (stages.size+starts.size>=STAGE_COUNT) return fail('invalid-op','Too many staged writes.')
++    let directory: FileHandle | undefined, part: FileHandle | undefined, temporary: string | undefined
++    let transferred=false
++    try {
++      const dest = await resolve(owner,req.folder,req.path)
++      refuseSensitive(dest.entry,dest.target)
++      if (!dest.parent) return fail('invalid-path','Choose a file inside the folder.')
++      if (dest.stat) return fail('exists','A file with that name already exists.')
++      const parentStat = await fs.promises.lstat(dest.parent)
++      directory = await fs.promises.open(dest.parent,O_RDONLY|O_DIRECTORY|O_NOFOLLOW)
++      if (!identity(parentStat,await directory.stat()) || await realpathOrNull(dest.parent)!==dest.parent)
++        return fail('outside-folder','The destination folder changed.')
++      const id=randomBytes(24).toString('hex')
++      temporary=TRANSFER_PREFIX+id
++      part=await fs.promises.open(fdPath(directory,temporary),'wx',0o600)
++      const current=await resolve(owner,req.folder,req.path)
++      if (current.entry!==dest.entry || current.stat ||
++          !identity(await directory.stat(),await fs.promises.lstat(dest.parent)))
++        return fail(current.stat?'exists':'folder-changed','The destination changed during preparation.')
++      if (closing) return fail('invalid-op','The application is closing.')
++      const info = await part.stat()
++      recordStage({key:id,owner,folder:req.folder,relative:req.path,parent:dest.parent,name:temporary,
++        dev:info.dev,ino:info.ino,pid:process.pid,starttime:starttime(process.pid),boot:currentBoot(),
++        created:Date.now()/1000})
++      const stage={owner,folder:req.folder,relative:req.path,parent:dest.parent,directory,part,temporary,
++        received:0,size:req.size,running:false,closed:false}
++      stages.set(id,stage)
++      transferred=true
++      arm(id,stage)
++      return {ok:true as const,id,chunkSize:CHUNK}
++    } finally {
++      if (!transferred) {
++        if (part && temporary && directory) await fs.promises.unlink(fdPath(directory,temporary)).catch(()=>undefined)
++        await Promise.allSettled([part?.close(),directory?.close()])
++      }
++    }
++  }
++
++  async function check(stage: Stage) {
++    const target=await resolve(stage.owner,stage.folder,stage.relative)
++    refuseSensitive(target.entry,target.target)
++    if (!target.parent || target.parent!==stage.parent || !identity(await fs.promises.lstat(target.parent),await stage.directory.stat()))
++      refuse('folder-changed','The destination folder changed.')
++    if (target.stat) refuse('exists','A file with that name already exists.')
++    if (stage.closed) refuse('not-granted','The staged write was closed.')
++    return path.basename(target.entry)
++  }
++
++  async function step(owner: string, req: Extract<PluginTransferRequest, { id: string }>) {
++    const stage = stages.get(req.id)
++    if (!stage || stage.owner!==owner || stage.closed) return fail('not-granted','No such active write for this plugin.')
++    if (req.op==='abortWrite') { await dispose(req.id,stage); return {ok:true as const} }
++    if (stage.running) return fail('invalid-op','Wait for the preceding write operation.')
++    stage.running=true
++    let finish!: () => void
++    stage.done=new Promise<void>(resolveDone=>{finish=resolveDone})
++    let discard=false
++    try {
++      const name=await check(stage)
++      if (req.op==='writeChunk') {
++        if (req.offset!==stage.received || typeof req.data!=='string' || req.data.length>B64_LIMIT)
++          return fail('invalid-op','Unexpected chunk or offset.')
++        const data=Buffer.from(req.data,'base64')
++        if (!data.length || data.length>CHUNK || data.toString('base64')!==req.data ||
++            data.length>stage.size-stage.received)
++          return fail('invalid-op','Invalid binary chunk.')
++        let written=0
++        while (written<data.length) {
++          const {bytesWritten}=await stage.part.write(data,written,data.length-written,stage.received+written)
++          if (!bytesWritten) throw new Error('The transfer could not write bytes.')
++          written+=bytesWritten
++        }
++        stage.received+=written
++        if (stage.closed) return fail('not-granted','The staged write was closed.')
++        arm(req.id,stage)
++        return {ok:true as const, received:stage.received}
++      }
++      if (stage.received!==stage.size) return fail('invalid-op','The staged write is incomplete.')
++      await stage.part.sync()
++      const finalName=await check(stage)
++      if (name!==finalName) return fail('folder-changed','The destination changed.')
++      const stagedPath=fdPath(stage.directory,stage.temporary)
++      const staged=await lstatOrNull(stagedPath)
++      if (!staged?.isFile() || staged.nlink!==1 || !identity(staged,await stage.part.stat()) || stage.closed)
++        return fail('folder-changed','The staged file changed.')
++      // A hard link adds the name atomically and refuses an occupied target.
++      // Both names are anchored to the same checked Linux directory handle.
++      await fs.promises.link(stagedPath,fdPath(stage.directory,finalName))
++      discard=true
++      return {ok:true as const,size:stage.size}
++    } catch (error) {
++      discard=true
++      throw error
++    } finally {
++      stage.running=false
++      finish()
++      if (discard) await dispose(req.id,stage)
++    }
++  }
++
++  return {
++    ops: {readChunk,beginWrite: (owner: string, req: Extract<PluginTransferRequest, { op: 'beginWrite' }>) => {
++      const start = beginWrite(owner,req)
++      starts.add(start)
++      return start.finally(()=>starts.delete(start))
++    },writeChunk:step,commitWrite:step,abortWrite:step},
++    revoke: async (owner: string, folder?: unknown) => {
++      await Promise.all([...stages].filter(([,stage])=>stage.owner===owner && (folder===undefined || stage.folder===folder))
++        .map(([id,stage])=>dispose(id,stage)))
++    },
++    close: async () => {
++      closing = true
++      await Promise.allSettled([...starts])
++      await Promise.all([...stages].map(([id,stage])=>dispose(id,stage)))
++    },
++  }
++}
+diff --git a/apps/desktop/electron/plugin-files-ops.ts b/apps/desktop/electron/plugin-files-ops.ts
+index 107db16a21..b7af898b00 100644
+--- a/apps/desktop/electron/plugin-files-ops.ts
++++ b/apps/desktop/electron/plugin-files-ops.ts
+@@ -9,7 +9,7 @@ import fs from 'node:fs'
+ import path from 'node:path'
+ 
+ import { sensitiveFileBlockReason } from './hardening'
+-import type { PluginFilesErrorCode, PluginFilesFailure, PluginFilesRequest, PluginFilesResult } from './plugin-files'
++import type { PluginFilesErrorCode, PluginFilesFailure, LegacyPluginFilesRequest, PluginFilesResult } from './plugin-files'
+ 
+ const TEXT_MAX_BYTES = 4 * 1024 * 1024
+ const DATA_URL_MAX_BYTES = 16 * 1024 * 1024
+@@ -290,6 +290,7 @@ export interface PluginFileOpsDeps {
+   inside: (child: string, parent: string) => boolean
+   segments: (raw: unknown) => string[]
+   trashItem: (target: string) => Promise<void>
++  reservedPrefix: string
+ }
+ 
+ type PluginFileOp = (pluginId: string, req: any) => Promise<PluginFilesResult>
+@@ -298,8 +299,9 @@ export function createPluginFileOps({
+   resolve,
+   inside,
+   segments,
+-  trashItem
+-}: PluginFileOpsDeps): Record<PluginFilesRequest['op'], PluginFileOp> {
++  trashItem,
++  reservedPrefix
++}: PluginFileOpsDeps): Record<LegacyPluginFilesRequest['op'], PluginFileOp> {
+   const requireFile = (resolved: Resolved, maxBytes: number) => {
+     if (!resolved.stat) {
+       refuse('not-found', 'No such file.')
+@@ -338,6 +340,7 @@ export function createPluginFileOps({
+       const entries: { name: string; path: string; isDirectory: boolean }[] = []
+ 
+       for (const dirent of dirents.slice(0, LIST_MAX_ENTRIES)) {
++        if (dirent.name.toLowerCase().startsWith(reservedPrefix)) continue
+         const full = path.join(resolved.target, dirent.name)
+         let isDirectory = dirent.isDirectory()
+ 
+@@ -357,6 +360,50 @@ export function createPluginFileOps({
+       return { ok: true, entries, truncated: dirents.length > LIST_MAX_ENTRIES }
+     },
+ 
++    async mkdir(pluginId, req) {
++      const resolved = await resolve(pluginId, req.folder, req.path)
++      requireChild(resolved)
++      refuseSensitive(resolved.entry, resolved.target)
++
++      // Folder transfers prepare their target subtree first (the transfer
++      // contract itself never creates folders implicitly). One level below an
++      // existing parent; a folder that is already there is success, so a
++      // repeated preparation is harmless, and a file in the way is not.
++      if (resolved.stat && !resolved.stat.isDirectory()) {
++        return fail('exists', 'A file with that name already exists.')
++      }
++
++      if (!resolved.stat) {
++        try {
++          await fs.promises.mkdir(resolved.entry)
++        } catch (error) {
++          if (errnoCode(error) !== 'EEXIST') {
++            throw error
++          }
++        }
++      }
++
++      // The folder must sit where it was checked and stay inside; a parent
++      // swapped in the last instant is undone, never left behind.
++      const now = await lstatOrNull(resolved.entry)
++
++      if (!now?.isDirectory()) {
++        return fail('not-found', 'No such folder.')
++      }
++
++      const real = await realpathOrNull(resolved.entry)
++
++      if (!real || !inside(real, resolved.root)) {
++        if (!resolved.stat) {
++          await fs.promises.rmdir(resolved.entry).catch(() => undefined)
++        }
++
++        refuse('outside-folder', 'The folder changed while it was being created.')
++      }
++
++      return { ok: true, path: toRel(resolved.parts), existed: Boolean(resolved.stat) }
++    },
++
+     async stat(pluginId, req) {
+       const { stat } = await resolve(pluginId, req.folder, req.path)
+ 
+@@ -413,6 +460,10 @@ export function createPluginFileOps({
+     async rename(pluginId, req) {
+       const name = typeof req.name === 'string' ? req.name.trim() : ''
+ 
++      if (name.toLowerCase().startsWith(reservedPrefix)) {
++        return fail('protected', 'This name is reserved for staged writes.')
++      }
++
+       if (segments(name).length !== 1 || /[\\/]/.test(name) || name === '.') {
+         return fail('invalid-path', 'A new name is one plain file or folder name.')
+       }
+@@ -467,4 +518,4 @@ export function createPluginFileOps({
+       return { ok: true }
+     }
+   }
+-}
++}
+\ No newline at end of file
+diff --git a/apps/desktop/electron/plugin-files.test.ts b/apps/desktop/electron/plugin-files.test.ts
+index 72c4154c29..5dec1ddccb 100644
+--- a/apps/desktop/electron/plugin-files.test.ts
++++ b/apps/desktop/electron/plugin-files.test.ts
+@@ -399,6 +399,45 @@ describe('caps and shapes', () => {
+   })
+ })
+ 
++describe('folder creation', () => {
++  it('creates one folder inside the grant and reports an existing folder as existed', async () => {
++    const id = await grantVault()
++    expect(await files.run('plexus', { op: 'mkdir', folder: id, path: 'Unterordner' })).toEqual({ ok: true, path: 'Unterordner', existed: false })
++    expect(fs.statSync(path.join(vault, 'Unterordner')).isDirectory()).toBe(true)
++    expect(await files.run('plexus', { op: 'mkdir', folder: id, path: 'Unterordner' })).toEqual({ ok: true, path: 'Unterordner', existed: true })
++    expect(await files.run('plexus', { op: 'mkdir', folder: id, path: 'Unterordner/tief' })).toEqual({ ok: true, path: 'Unterordner/tief', existed: false })
++    expect(fs.statSync(path.join(vault, 'Unterordner', 'tief')).isDirectory()).toBe(true)
++  })
++
++  it('refuses a missing parent, a file in the way, traversal and the folder itself', async () => {
++    const id = await grantVault()
++    expect(await files.run('plexus', { op: 'mkdir', folder: id, path: 'fehlend/tief' })).toMatchObject({ ok: false, error: 'not-found' })
++    fs.writeFileSync(path.join(vault, 'belegt.txt'), 'x')
++    expect(await files.run('plexus', { op: 'mkdir', folder: id, path: 'belegt.txt' })).toMatchObject({ ok: false, error: 'exists' })
++    for (const bad of ['../escape', '.hermes-plugin-transfer-x', 'notes/../escape']) {
++      expect(await files.run('plexus', { op: 'mkdir', folder: id, path: bad })).toMatchObject({ ok: false })
++    }
++    expect(await files.run('plexus', { op: 'mkdir', folder: id, path: '' })).toMatchObject({ ok: false, error: 'invalid-path' })
++    expect(fs.existsSync(path.join(scratch, 'escape'))).toBe(false)
++    expect(fs.existsSync(path.join(vault, 'belegt.txt', 'x'))).toBe(false)
++  })
++
++  it('never creates through a symlinked parent that points outside the folder', async () => {
++    const id = await grantVault()
++    const outside = path.join(scratch, 'outside')
++    fs.mkdirSync(outside)
++    fs.symlinkSync(outside, path.join(vault, 'nach-außen'))
++    expect(await files.run('plexus', { op: 'mkdir', folder: id, path: 'nach-außen/x' })).toMatchObject({ ok: false })
++    expect(fs.readdirSync(outside)).toEqual([])
++  })
++
++  it('refuses sensitive folder names inside the grant', async () => {
++    const id = await grantVault()
++    expect(await files.run('plexus', { op: 'mkdir', folder: id, path: '.env' })).toMatchObject({ ok: false, error: 'sensitive-file' })
++    expect(fs.existsSync(path.join(vault, '.env'))).toBe(false)
++  })
++})
++
+ describe('protected roots', () => {
+   it('an op inside a granted folder never reaches a protected root nested under it', async () => {
+     // A grant made before HERMES_HOME moved inside it must not become a door into the new home.
+diff --git a/apps/desktop/electron/plugin-files.ts b/apps/desktop/electron/plugin-files.ts
+index 07fa3a6538..0e1bb6e139 100644
+--- a/apps/desktop/electron/plugin-files.ts
++++ b/apps/desktop/electron/plugin-files.ts
+@@ -32,6 +32,8 @@ import { randomBytes } from 'node:crypto'
+ import fs from 'node:fs'
+ import path from 'node:path'
+ 
++import { createPluginFileTransfers, type PluginTransferRequest, TRANSFER_PREFIX } from './plugin-file-transfer'
++
+ import {
+   dataDirName,
+   loopbackShare,
+@@ -94,8 +96,9 @@ export interface PluginFolderGrant {
+   grantedAt: string
+ }
+ 
+-export type PluginFilesRequest =
++export type LegacyPluginFilesRequest =
+   | { op: 'list'; folder: string; path: string }
++  | { op: 'mkdir'; folder: string; path: string }
+   | { op: 'readDataUrl'; folder: string; path: string }
+   | { op: 'readText'; folder: string; path: string }
+   | { op: 'rename'; folder: string; path: string; name: string }
+@@ -103,6 +106,8 @@ export type PluginFilesRequest =
+   | { op: 'trash'; folder: string; path: string }
+   | { op: 'writeText'; folder: string; path: string; text: string; exclusive?: boolean }
+ 
++export type PluginFilesRequest = LegacyPluginFilesRequest | PluginTransferRequest
++
+ export interface PluginFilesDeps {
+   /** Electron's userData dir, read lazily (main sets it before `ready`). */
+   userDataDir: () => string
+@@ -117,6 +122,7 @@ export interface PluginFiles {
+   addGrant: (pluginId: unknown, picked: string) => Promise<PluginFilesResult<{ folder: PluginFolderGrant }>>
+   revoke: (pluginId: unknown, folderId?: unknown) => Promise<{ ok: true; removed: number }>
+   run: (pluginId: unknown, request: PluginFilesRequest) => Promise<PluginFilesResult>
++  close: () => Promise<void>
+ }
+ 
+ 
+@@ -255,12 +261,19 @@ export function createPluginFiles(deps: PluginFilesDeps): PluginFiles {
+   const resolve = async (pluginId: string, folder: unknown, rel: unknown): Promise<Resolved> => {
+     const parts = segments(rel)
+     const { root, avoid } = await openFolder(pluginId, folder)
++    if (parts.some(part => part.toLowerCase().startsWith(TRANSFER_PREFIX))) {
++      refuse('protected', 'A staged file is not available before commit.')
++    }
+ 
+     const guard = (real: string) => {
+       if (!inside(real, root)) {
+         refuse('outside-folder', 'That path leaves the folder.')
+       }
+ 
++      if (path.relative(root, real).split(path.sep).some(part => part.toLowerCase().startsWith(TRANSFER_PREFIX))) {
++        refuse('protected', 'A staged file is not available before commit.')
++      }
++
+       if (avoid.some(protectedRoot => insideLoose(real, protectedRoot)) || secondPath(real)) {
+         refuse('protected', 'That path is Hermes data and cannot be used by a plugin.')
+       }
+@@ -318,7 +331,9 @@ export function createPluginFiles(deps: PluginFilesDeps): PluginFiles {
+     return { root, parts, parent, entry, target, stat }
+   }
+ 
+-  const OPS = createPluginFileOps({ resolve, inside, segments, trashItem: deps.trashItem })
++  // Staging records live beside the grants, outside every user folder.
++  const transfer = createPluginFileTransfers(resolve, platform, path.join(baseDir(), 'transfer-registry.json'))
++  const OPS = { ...createPluginFileOps({ resolve, inside, segments, trashItem: deps.trashItem, reservedPrefix: TRANSFER_PREFIX }), ...transfer.ops }
+ 
+   const answer = async <T>(work: () => Promise<T>): Promise<PluginFilesFailure | T> => {
+     try {
+@@ -391,8 +406,9 @@ export function createPluginFiles(deps: PluginFilesDeps): PluginFiles {
+         })
+       }),
+ 
+-    revoke: (pluginId, folderId) =>
+-      mutate(grants => {
++    close: transfer.close,
++    revoke: async (pluginId, folderId) => {
++      const result = await mutate(grants => {
+         const key = typeof pluginId === 'string' ? pluginId : ''
+         const rows = grants[key] ?? []
+         const kept = folderId === undefined ? [] : rows.filter(row => row.id !== folderId)
+@@ -404,7 +420,10 @@ export function createPluginFiles(deps: PluginFilesDeps): PluginFiles {
+         }
+ 
+         return { ok: true as const, removed: rows.length - kept.length }
+-      }),
++      })
++      if (typeof pluginId === 'string') await transfer.revoke(pluginId, folderId)
++      return result
++    },
+ 
+     run: (pluginId, request) =>
+       answer(async () => {
+@@ -415,7 +434,7 @@ export function createPluginFiles(deps: PluginFilesDeps): PluginFiles {
+           return fail('invalid-op', 'Unknown file operation.')
+         }
+ 
+-        return OPS[op](key, request)
++        return (OPS[op] as (owner: string, input: PluginFilesRequest) => Promise<PluginFilesResult>)(key, request)
+       })
+   }
+-}
++}
+\ No newline at end of file
+diff --git a/apps/desktop/src/contrib/plugin-files.ts b/apps/desktop/src/contrib/plugin-files.ts
+index 574b71785e..e89b1da8ae 100644
+--- a/apps/desktop/src/contrib/plugin-files.ts
++++ b/apps/desktop/src/contrib/plugin-files.ts
+@@ -48,6 +48,9 @@ export interface PluginFiles {
+   /** Give a granted folder back (the user can also revoke it in Settings). */
+   release: (folderId: string) => Promise<boolean>
+   list: (folder: string, path?: string) => Promise<PluginFilesResult<{ entries: PluginFileEntry[]; truncated: boolean }>>
++  /** Create one folder below an existing parent; an existing folder is success
++   *  (`existed: true`), a file in the way is refused (`exists`). */
++  mkdir: (folder: string, path: string) => Promise<PluginFilesResult<{ existed: boolean; path: string }>>
+   stat: (
+     folder: string,
+     path: string
+@@ -56,6 +59,16 @@ export interface PluginFiles {
+   readText: (folder: string, path: string) => Promise<PluginFilesResult<{ mtimeMs: number; size: number; text: string }>>
+   /** A file (up to 16 MiB) as a `data:` URL, for image previews. */
+   readDataUrl: (folder: string, path: string) => Promise<PluginFilesResult<{ url: string }>>
++  /** Read one binary chunk (up to 512 KiB, base64). Carry its version to each
++   *  subsequent request; changes or loss of the grant stop the read. */
++  readChunk: (folder: string, path: string, offset: number, version?: string) =>
++    Promise<PluginFilesResult<{ data: string; size: number; version: string }>>
++  /** Start a binary write with a known size. Linux prototype, max 1 GiB. The
++   *  destination must not exist and is not published until commit. */
++  beginWrite: (folder: string, path: string, size: number) => Promise<PluginFilesResult<{ id: string; chunkSize: number }>>
++  writeChunk: (id: string, offset: number, data: string) => Promise<PluginFilesResult<{ received: number }>>
++  commitWrite: (id: string) => Promise<PluginFilesResult<{ size: number }>>
++  abortWrite: (id: string) => Promise<PluginFilesResult>
+   /** Write up to 4 MiB of UTF-8 text. The parent folder must exist;
+    *  `exclusive` refuses to replace an existing file. */
+   writeText: (
+@@ -165,9 +178,15 @@ export function createPluginFiles(pluginId: string): PluginFiles {
+     },
+ 
+     list: (folder, path = '') => run({ op: 'list', folder, path }),
++    mkdir: (folder, path) => run({ op: 'mkdir', folder, path }),
+     stat: (folder, path) => run({ op: 'stat', folder, path }),
+     readText: (folder, path) => run({ op: 'readText', folder, path }),
+     readDataUrl: (folder, path) => run({ op: 'readDataUrl', folder, path }),
++    readChunk: (folder, path, offset, version) => run({ op: 'readChunk', folder, path, offset, version }),
++    beginWrite: (folder, path, size) => run({ op: 'beginWrite', folder, path, size }),
++    writeChunk: (id, offset, data) => run({ op: 'writeChunk', id, offset, data }),
++    commitWrite: id => run({ op: 'commitWrite', id }),
++    abortWrite: id => run({ op: 'abortWrite', id }),
+     writeText: (folder, path, text, options) =>
+       run({ op: 'writeText', folder, path, text, exclusive: Boolean(options?.exclusive) }),
+     rename: (folder, path, name) => run({ op: 'rename', folder, path, name }),
+diff --git a/website/docs/developer-guide/desktop-plugin-sdk.md b/website/docs/developer-guide/desktop-plugin-sdk.md
+index fa54dae036..83faaf7882 100644
+--- a/website/docs/developer-guide/desktop-plugin-sdk.md
++++ b/website/docs/developer-guide/desktop-plugin-sdk.md
+@@ -1782,6 +1782,7 @@ if (!vault) {
+ 
+ const listing = await ctx.files.list(vault.id, 'notes')        // { ok, entries: [{ name, path, isDirectory }], truncated }
+ const note = await ctx.files.readText(vault.id, 'notes/a.md')  // { ok, text, size, mtimeMs }
++await ctx.files.mkdir(vault.id, 'notes/drafts')                // one folder below an existing parent
+ await ctx.files.writeText(vault.id, 'notes/b.md', '# B\n', { exclusive: true }) // refuses to replace a file
+ await ctx.files.rename(vault.id, 'notes/b.md', 'c.md')         // same folder only
+ await ctx.files.trash(vault.id, 'notes/c.md')                  // OS trash, recoverable
+@@ -1806,11 +1807,33 @@ same name, and cannot be renamed or trashed),
+ the door: feature-detect with `ctx.files?.…`). Limits: text reads and writes up
+ to 4 MiB, data URLs up to 16 MiB, listings up to 10,000 entries. Reads are
+ refused past the limit, never truncated. A write needs its parent folder to
+-exist.
++exist. `mkdir(folder, path)` creates exactly one folder below an existing
++parent and reports `{ ok, path, existed }`; an existing folder is success, a
++file in the way is refused with `exists`, and a missing parent with `not-found`
++— folder transfers prepare their target subtree with it before staging any
++file.
+ 
+ Paths are on the machine running Desktop, not on a remote backend. To work
+ with the backend's files, go through your plugin's `ctx.rest` routes.
+ 
++**Experimental binary transfer (local Linux prototype):**
++`readChunk(folder, path, offset, version?)` returns `{ ok, size, version, data }`
++with at most 512 KiB of binary data encoded as base64. Start at offset zero;
++keep that version and advance by the decoded byte count. A change to the
++source or its grant fails the next request. The file size limit is 1 GiB.
++
++`beginWrite(folder, path, size)` starts an exclusive write and returns an
++opaque `id` and `chunkSize`. Await `writeChunk(id, offset, data)` in order;
++`received` is the accepted byte count. `commitWrite(id)` requires all bytes
++and publishes the complete file without replacing an occupied destination.
++On Linux this needs same-directory hard-link support. `abortWrite(id)` and
++grant revocation discard unpublished stages; idle handles expire after one
++minute. Commit is the point of no return. A crash or forced process kill is
++not a clean abort and can leave an unpublished reserved staging file. The
++transfer API is separate from network RPC; the plugin must bind remote routes
++to the originating connection, handle ambiguous receipts, and implement UI
++progress and explicit retry. Feature-detect on older builds.
++
+ ### Pet bubble — `ctx.pet` {#pet-bubble}
+ 
+ The core pet (the petdex mascot, in-window or popped out into its own OS

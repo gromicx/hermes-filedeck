@@ -5,6 +5,7 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'hermes-filedeck'
 const DRAG_TYPE = 'application/x-filedeck-entries'
+const COMPACT_WIDTH = 180
 const folders = {
   Projekte: { parent: null, dirs: ['Notizen', 'Material'], files: ['Projektinfo.md', 'Aufgaben.txt'] },
   Notizen: { parent: 'Projekte', dirs: [], files: ['Ideen.md', 'Besprechung.txt'] },
@@ -17,7 +18,10 @@ const text = {
   de: {
     demo: 'Beispieldaten', source: 'Quelle', target: 'Ziel', up: 'Übergeordneter Ordner',
     show: 'Zweite Ansicht einblenden', hide: 'Zweite Ansicht ausblenden', empty: 'Dieser Ordner ist leer.',
-    local: 'Dieses Gerät · nur lesend', choose: 'Lokalen Ordner wählen', sampleFolder: 'Beispielordner',
+    switchView: side => `${side} anzeigen`, compactHint: 'Zum Kopieren zwischen den Ordnern FileDeck breiter ziehen.',
+    dockHint: 'Zum Verschieben hier rechtsklicken und die Tab-Leiste einblenden. Bei Bedarf die Spalte zuerst an der Trennkante breiter ziehen.',
+    deviceLocal: 'Dieses Gerät', deviceShort: 'Gerät', breadcrumb: 'Ordnerpfad', readOnly: 'schreibgeschützt',
+    choose: 'Lokalen Ordner wählen', sampleFolder: 'Beispielordner',
     refresh: 'Ordner neu laden', revoke: 'Ordnerfreigabe entziehen', loading: 'Ordner wird geladen …',
     unavailable: 'Dieser Hermes-Build stellt keinen lokalen Ordnerzugriff bereit.',
     denied: 'Die Ordnerfreigabe fehlt oder wurde entzogen.', failed: 'Der Ordner konnte nicht geladen werden.',
@@ -27,22 +31,25 @@ const text = {
     server: 'Server', serverChoose: 'Serverordner wählen',
     serverRoot: 'Server-Arbeitsbereich', serverBack: 'Serveransicht schließen', serverOffline: 'Serveransicht nicht verfügbar.',
     serverEmpty: 'Auf diesem Server sind keine Arbeitsbereiche freigegeben.', serverChanged: 'Verbindung oder Freigabe geändert. Öffne die Serveransicht erneut.',
-    localActions: 'Dieses Gerät · Papierkorb verfügbar', serverActions: 'Server · Dateiaktionen erlaubt',
     rename: 'Umbenennen', trash: 'In den Papierkorb', undo: 'Letzten Papierkorbvorgang rückgängig machen', cancel: 'Abbrechen', confirm: 'Bestätigen', newName: 'Neuer Dateiname',
     trashConfirm: name => `„${name}“ in den Papierkorb verschieben?`, serverTrashConfirm: name => `„${name}“ in den Server-Papierkorb verschieben? Wiederherstellung durch die Serververwaltung.`,
     actionExists: 'Dieser Name ist bereits belegt.', actionFailed: 'Dateiaktion nicht möglich.', actionUnknown: 'Ergebnis unbekannt. Lade den Ordner neu, bevor du es erneut versuchst.',
-    streamUpload: 'Zum Server übertragen', streamDownload: 'In lokalen Ordner übertragen', streamLocal: 'In diesen Ordner kopieren', streamServer: 'In diesen Serverordner kopieren', streamProgress: (done,total) => `${done} von ${total} Bytes übertragen`, cancelled: 'Übertragung abgebrochen.', streamFinish: 'Datei wird abgeschlossen …', alternateName: 'Anderer Zielname',
-    uploadFail: 'Upload fehlgeschlagen oder Datei zu groß.', copyFail: 'Kopieren fehlgeschlagen.', uploadDone: 'Datei kopiert.',
+    streamProgress: (done,total) => `${done} von ${total} Bytes übertragen`, cancelled: 'Übertragung abgebrochen.', streamFinish: 'Datei wird abgeschlossen …', alternateName: 'Anderer Zielname',
+    uploadFail: 'Upload fehlgeschlagen oder Datei zu groß.', copyFail: 'Kopieren fehlgeschlagen.',
     preparing: 'Zielordner wird vorbereitet …', prepareFail: 'Ordner konnte nicht vorbereitet werden.',
-    queueDone: (done,total) => `${done} von ${total} Dateien`, retry: 'Erneut versuchen', skip: 'Überspringen', skipped: 'Übersprungen', cancelAll: 'Alle abbrechen', dismissQueue: 'Warteschlange ausblenden',
+    retry: 'Erneut versuchen', skip: 'Überspringen', cancelAll: 'Alle abbrechen', dismissQueue: 'Warteschlange ausblenden',
     dropHint: 'Dateien hierher ziehen oder einfügen — sie werden in den Server-Ordner übertragen.', dropUnavailable: 'Kein Server-Ziel bereit. Öffne zuerst einen Server-Ordner.',
-    dropTreeHint: 'Dateien oder Ordner hierher ziehen. Dateien kannst du auch einfügen.', dropFoldersDone: 'Ordner angelegt.', dropFolderFail: 'Ordner konnte nicht übernommen werden. Prüfe Lesbarkeit, Größe und Struktur (max. 500 Einträge, 12 Ebenen).',
+    dropFolderFail: 'Ordner konnte nicht übernommen werden. Prüfe Lesbarkeit, Größe und Struktur (max. 500 Einträge, 12 Ebenen).',
     copyTo: label => `Kopieren nach ${label}`, copyUnavailable: 'Öffne beide Ordner, um zu kopieren.', targetReadOnly: 'Der sichtbare Zielordner ist schreibgeschützt.', copyUnsupported: 'Diese Hermes-Version unterstützt den Übertragungsweg nicht.',
+    selected: n => `${n} ausgewählt`, keyboardCopy: 'Strg+Enter kopiert die Auswahl in das sichtbare Ziel.',
   },
   en: {
     demo: 'Sample data', source: 'Source', target: 'Destination', up: 'Parent folder',
     show: 'Show second view', hide: 'Hide second view', empty: 'This folder is empty.',
-    local: 'This device · read-only', choose: 'Choose local folder', sampleFolder: 'Sample folder',
+    switchView: side => `Show ${side.toLowerCase()}`, compactHint: 'Widen FileDeck to copy between folders.',
+    dockHint: 'To move FileDeck, right-click here and show the tab strip. If needed, widen the column at its divider first.',
+    deviceLocal: 'This device', deviceShort: 'Device', breadcrumb: 'Folder path', readOnly: 'read-only',
+    choose: 'Choose local folder', sampleFolder: 'Sample folder',
     refresh: 'Reload folder', revoke: 'Revoke folder access', loading: 'Loading folder …',
     unavailable: 'This Hermes build does not provide local folder access.',
     denied: 'Folder access is missing or revoked.', failed: 'Could not load the folder.',
@@ -52,17 +59,17 @@ const text = {
     server: 'Server', serverChoose: 'Choose server folder',
     serverRoot: 'Server workspace', serverBack: 'Close server view', serverOffline: 'Server view is unavailable.',
     serverEmpty: 'No workspaces are enabled on this server.', serverChanged: 'Connection or access changed. Open the server view again.',
-    localActions: 'This device · trash available', serverActions: 'Server · file actions enabled',
     rename: 'Rename', trash: 'Move to trash', undo: 'Undo last move to server trash', cancel: 'Cancel', confirm: 'Confirm', newName: 'New file name',
     trashConfirm: name => `Move “${name}” to trash?`, serverTrashConfirm: name => `Move “${name}” to the server trash? A server administrator can restore it.`,
     actionExists: 'That name is already in use.', actionFailed: 'Could not perform the file action.', actionUnknown: 'Result unknown. Reload the folder before trying again.',
-    streamUpload: 'Transfer to server', streamDownload: 'Transfer into local folder', streamLocal: 'Copy into this folder', streamServer: 'Copy into this server folder', streamProgress: (done,total) => `${done} of ${total} bytes transferred`, cancelled: 'Transfer canceled.', streamFinish: 'Finalizing file…', alternateName: 'Alternate destination name',
-    uploadFail: 'Upload failed or file is too large.', copyFail: 'Copy failed.', uploadDone: 'File copied.',
+    streamProgress: (done,total) => `${done} of ${total} bytes transferred`, cancelled: 'Transfer canceled.', streamFinish: 'Finalizing file…', alternateName: 'Alternate destination name',
+    uploadFail: 'Upload failed or file is too large.', copyFail: 'Copy failed.',
     preparing: 'Preparing destination folders…', prepareFail: 'Could not prepare folders.',
-    queueDone: (done,total) => `${done} of ${total} files`, retry: 'Retry', skip: 'Skip', skipped: 'Skipped', cancelAll: 'Cancel all', dismissQueue: 'Hide queue',
+    retry: 'Retry', skip: 'Skip', cancelAll: 'Cancel all', dismissQueue: 'Hide queue',
     dropHint: 'Drag or paste files here — they are transferred into the server folder.', dropUnavailable: 'No server target ready. Open a server folder first.',
-    dropTreeHint: 'Drag files or folders here. You can also paste files.', dropFoldersDone: 'Folders created.', dropFolderFail: 'Could not import the folder. Check access, size and structure (up to 500 entries, 12 levels).',
+    dropFolderFail: 'Could not import the folder. Check access, size and structure (up to 500 entries, 12 levels).',
     copyTo: label => `Copy to ${label}`, copyUnavailable: 'Open both folders before copying.', targetReadOnly: 'The visible destination folder is read-only.', copyUnsupported: 'This Hermes version does not provide the transfer path.',
+    selected: n => `${n} selected`, keyboardCopy: 'Ctrl+Enter copies the selection into the visible destination.',
   },
 }
 const ellipsis = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
@@ -334,7 +341,13 @@ function useTransferQueue(alive){
   const pumpRef=useRef(null)
   useEffect(()=>{alive.current=true; return ()=>{alive.current=false; for(const job of jobsRef.current) job.cancelled=true}},[])
   const publish=()=>{if(alive.current) setJobs([...jobsRef.current])}
-  const set=(id,patch)=>{const job=jobsRef.current.find(row=>row.id===id); if(!job) return; Object.assign(job,patch); publish()}
+  const set=(id,patch)=>{
+    const job=jobsRef.current.find(row=>row.id===id)
+    if(!job) return
+    Object.assign(job,patch)
+    if(job.status==='done'||job.status==='skipped') jobsRef.current=jobsRef.current.filter(row=>row!==job)
+    publish()
+  }
   const pump=()=>{
     while(running.current<MAX_PARALLEL){
       const job=jobsRef.current.find(row=>row.status==='queued')
@@ -352,7 +365,7 @@ function useTransferQueue(alive){
     }
   }
   pumpRef.current=pump
-  const isActive=job=>job.status==='queued'||job.status==='reading'||job.status==='sending'||job.status==='finishing'
+  const isActive=job=>['queued','running','reading','sending','finishing'].includes(job.status)
   return {jobs,isActive,
     run(specs,runner){
       for(const spec of specs){
@@ -365,7 +378,7 @@ function useTransferQueue(alive){
     setAlternate:(id,value)=>set(id,{alternate:value}),
     cancelJob(id){const job=jobsRef.current.find(row=>row.id===id); if(!job) return; job.cancelled=true; if(job.status==='queued') set(id,{status:'cancelled'})},
     skip(id){const job=jobsRef.current.find(row=>row.id===id); if(!job) return; job.cancelled=true; set(id,{status:'skipped'})},
-    cancelAll(){for(const job of jobsRef.current) if(job.status==='queued'||['reading','sending','finishing'].includes(job.status)){job.cancelled=true; if(job.status==='queued') set(job.id,{status:'cancelled'})}},
+    cancelAll(){for(const job of jobsRef.current) if(isActive(job)){job.cancelled=true; if(job.status==='queued') set(job.id,{status:'cancelled'})}},
     clear(){jobsRef.current=[]; publish()},
     retry(id){const job=jobsRef.current.find(row=>row.id===id); if(!job||isActive(job)) return; Object.assign(job,{status:'queued',received:0,total:null,error:null,cancelled:false}); publish(); pumpRef.current()},
   }
@@ -379,9 +392,7 @@ function JobRow({job,t,onCancel,onRetry,onAlternate,onSkip}){
     active&&job.total!==null&&job.total!==undefined&&jsx('span',{role:'status',children:t('streamProgress',job.received,job.total)}),
     job.status==='reading'&&jsx('span',{role:'status',children:t('loading')}),
     job.status==='finishing'&&jsx('span',{role:'status',children:t('streamFinish')}),
-    job.status==='done'&&jsx('span',{role:'status',children:t('uploadDone')}),
     job.status==='cancelled'&&jsx('span',{role:'status',children:t('cancelled')}),
-    job.status==='skipped'&&jsx('span',{role:'status',children:t('skipped')}),
     job.status==='conflict'&&jsx('span',{role:'alert',children:t('actionExists')}),
     job.status==='error'&&jsx('span',{role:'alert',children:t(job.error||'actionUnknown')}),
     job.status==='conflict'&&jsx(Input,{value:job.alternate,onChange:e=>onAlternate(job.id,e.target.value),maxLength:255,'aria-label':t('alternateName'),placeholder:t('alternateName')}),
@@ -635,8 +646,8 @@ function useServerFolder(ctx,route,enabled){
   return {catalog,current,notice,visit}
 }
 
-// A single list per folder: the checkboxes and the rows share one listing.
-function FolderListing({side,current,server,checked,selectable,onCheck,onVisit,onReload,onClose,onAction,onMenu,onDropAt,onDragPayload,onDragEnd,onTransfer,transferLabel,canTransfer}){
+// Select multiple rows with Ctrl/Command; dragging an unselected row copies only that row.
+function FolderListing({side,current,server,readOnly,checked,onCheck,onCheckRange,selection,onVisit,onReload,onClose,onAction,onMenu,onDropAt,onDragPayload,onDragEnd,isInternalDrag,onDragFeedback}){
   const t=usePluginI18n(ID)
   const [filter,setFilter]=useState('')
   const [descending,setDescending]=useState(false)
@@ -648,6 +659,7 @@ function FolderListing({side,current,server,checked,selectable,onCheck,onVisit,o
   const [receipt,setReceipt]=useState(null)
   const [needsRefresh,setNeedsRefresh]=useState(false)
   const [over,setOver]=useState(null)
+  const anchor=useRef(null)
   const inFlight=useRef(false)
   const active=useRef(false)
   useEffect(()=>{active.current=true; return ()=>{active.current=false}},[])
@@ -688,42 +700,106 @@ function FolderListing({side,current,server,checked,selectable,onCheck,onVisit,o
     } else if(result?.error==='unknown') setNeedsRefresh(true)
     else setMessage(result?.error==='exists'?'actionExists':'actionFailed')
   }
-  const internal=event=>Boolean(event.dataTransfer?.types?.includes(DRAG_TYPE))
   const dragOver=(event,into)=>{
-    if(!internal(event)) return
-    event.preventDefault()
+    if(!isInternalDrag(event.dataTransfer)) return
     event.stopPropagation()
-    if(event.dataTransfer) event.dataTransfer.dropEffect='copy'
-    setOver(into)
+    setOver(onDragFeedback(event)?into:null)
   }
   const dropOn=(event,into)=>{
-    if(!internal(event)) return
+    if(!isInternalDrag(event.dataTransfer)) return
     event.preventDefault()
     event.stopPropagation()
     setOver(null)
     onDropAt(event,into)
   }
   const dragPaths=entry=>checked.includes(entry.path)?checked:[entry.path]
-  const accessLabel=t(onAction?(server?'serverActions':'localActions'):(server?'server':'local'))
+  // Ctrl/Cmd toggles one row, Shift extends from the anchor row, a plain click
+  // clears the multi-selection and leaves the single-row action intact.
+  const pickRow=(event,entry)=>{
+    const order=rows.map(e=>e.path)
+    const additive=Boolean(event.ctrlKey||event.metaKey)
+    if(event.shiftKey){
+      const end=order.indexOf(entry.path)
+      const start=anchor.current?order.indexOf(anchor.current):-1
+      if(end<0) return true
+      if(start<0) onCheckRange([entry.path],additive)
+      else {
+        const from=Math.min(start,end),to=Math.max(start,end)
+        onCheckRange(order.slice(from,to+1),additive)
+      }
+      anchor.current=entry.path
+      return true
+    }
+    anchor.current=entry.path
+    if(additive){onCheck(entry.path); return true}
+    if(checked.length) onCheckRange([],false)
+    return false
+  }
+  // The device/workspace chooser lives above the path. Inside the path,
+  // ancestors may shrink but the current folder takes precedence.
+  const parts=current.path?current.path.split('/'):[]
+  const trail=[{name:current.grant.name,path:''},...parts.map((name,index)=>({name,path:parts.slice(0,index+1).join('/')}))]
+  const separator={flex:'0 0 auto',color:secondary,'aria-hidden':true}
   return jsxs('section',{'aria-labelledby':heading,style:{display:'flex',flexDirection:'column',minHeight:0,minWidth:0,flex:1},children:[
-    jsxs('header',{style:{...bar,borderBottom:`1px solid ${stroke}`},children:[
+    jsxs('header',{'data-filedeck-row':'path',style:{...bar,borderBottom:`1px solid ${stroke}`},children:[
       toolbarButton(t('up'),'arrow-up',()=>visit(parentPath(current.path)),busy||!current.path),
-      jsxs('div',{style:{minWidth:0,flex:1},children:[
-        jsx('div',{id:heading,ref:focus,tabIndex:-1,style:{...ellipsis,color:secondary},children:t(side)}),
-        jsx('div',{role:'status',title:label,style:{...ellipsis,fontWeight:600},children:label}),
-      ]}),
+      jsx('nav',{id:heading,ref:focus,tabIndex:-1,'aria-label':`${t('breadcrumb')}: ${t(side)}`,title:label,
+        'data-filedeck-trail':side,
+        style:{display:'flex',alignItems:'center',gap:'0.125rem',flex:1,minWidth:0,justifyContent:'flex-end',overflow:'hidden'},
+        children:trail.map((item,index)=>{
+          const last=index===trail.length-1
+          const itemStyle=last
+            ?{flex:'0 0 auto',maxWidth:'100%',paddingInline:'0.25rem',fontWeight:600,...ellipsis}
+            :{flex:'0 1 auto',minWidth:0,paddingInline:'0.25rem'}
+          const part=last
+              ?jsx('span',{title:item.name,'aria-current':'page','data-filedeck-current':side,style:itemStyle,children:item.name},`trail-${item.path}`)
+              :jsx(Button,{type:'button',size:'sm',variant:'ghost',disabled:busy,title:item.name,onClick:()=>visit(item.path),style:itemStyle,
+                children:jsx('span',{style:ellipsis,children:item.name})},`trail-${item.path}`)
+          return [index>0&&jsx('span',{style:separator,children:'›'},`separator-${item.path}`),part]
+        })}),
+      readOnly&&jsx('span',{'data-filedeck-readonly':side,role:'img',title:t('readOnly'),'aria-label':t('readOnly'),
+        style:{flex:'0 0 auto',color:secondary},children:icon('lock')}),
     ]}),
-    jsxs('div',{style:bar,children:[
-      jsx('span',{style:{...ellipsis,flex:1,color:secondary,fontSize:'0.6875rem'},title:accessLabel,children:accessLabel}),
+    jsxs('div',{'data-filedeck-row':'filter',style:{...bar,gap:'0.125rem',flexShrink:0},children:[
+      jsx(Input,{disabled:busy||current.status!=='ready',value:filter,onChange:e=>{setFilter(e.target.value);clear()},'aria-label':t('filter'),placeholder:t('filter'),style:{minWidth:0,flex:1}}),
+      toolbarButton(t(descending?'descending':'ascending'),descending?'arrow-down':'arrow-up',()=>setDescending(v=>!v),current.status!=='ready'),
       toolbarButton(t('refresh'),'refresh',()=>{clear();setNeedsRefresh(false);void onReload()},busy||current.status==='loading'),
-      toolbarButton(t(server?'serverBack':'revoke'),server?'close':'unlink',onClose,busy),
+      !server&&toolbarButton(t('revoke'),'unlink',onClose,busy),
     ]}),
     current.status==='ready'?jsxs('div',{style:{display:'flex',flexDirection:'column',minHeight:0,flex:1},children:[
-      jsxs('div',{style:bar,children:[
-        jsx(Input,{disabled:busy,value:filter,onChange:e=>{setFilter(e.target.value);clear()},'aria-label':t('filter'),placeholder:t('filter'),style:{minWidth:0,flex:1}}),
-        toolbarButton(t(descending?'descending':'ascending'),descending?'arrow-down':'arrow-up',()=>setDescending(v=>!v)),
-        onTransfer&&jsx(Button,{type:'button',size:'sm',disabled:!canTransfer||busy||!checked.length,onClick:()=>onTransfer(),children:t(transferLabel)}),
-      ]}),
+      rows.length?jsx('ul',{'aria-labelledby':heading,
+        onDragEnter:event=>dragOver(event,''),onDragOver:event=>dragOver(event,''),onDragLeave:()=>setOver(null),onDrop:event=>dropOn(event,''),
+        style:{padding:'0.25rem',margin:0,listStyle:'none',overflowY:'auto',minHeight:0,flex:1,
+          outline:over===''?'1px dashed var(--ui-stroke-secondary)':'none',outlineOffset:'-1px'},
+        children:rows.map(e=>jsx('li',{
+          draggable:!busy,'data-filedeck-entry':e.path,
+          onDragStart:event=>{
+            const paths=dragPaths(e)
+            onDragPayload(side,paths)
+            event.dataTransfer.setData(DRAG_TYPE,JSON.stringify({side,paths}))
+            event.dataTransfer.setData('text/plain',e.name)
+            event.dataTransfer.effectAllowed='copy'
+          },
+          onDragEnd:onDragEnd,
+          onContextMenu:event=>{event.preventDefault();event.stopPropagation();onMenu(event,dragPaths(e))},
+          onDragEnter:e.isDirectory?event=>dragOver(event,e.path):undefined,
+          onDragOver:e.isDirectory?event=>dragOver(event,e.path):undefined,
+          onDrop:e.isDirectory?event=>dropOn(event,e.path):undefined,
+          style:{...line,gap:'0.25rem',padding:'0 0.125rem',borderRadius:'0.25rem',
+            background:over===e.path||checked.includes(e.path)?'var(--ui-selection-background)':'transparent'},
+          children:[
+            e.isDirectory?jsxs(Button,{
+              type:'button',variant:'ghost',disabled:busy,'aria-pressed':checked.includes(e.path),onClick:event=>{if(!pickRow(event,e)) visit(e.path)},title:e.name,
+              style:{...line,justifyContent:'flex-start',flex:1,minWidth:0,paddingInline:'0.375rem'},
+              children:[icon('folder'),jsx('span',{style:ellipsis,children:e.name})],
+            }):jsxs(Button,{type:'button',variant:'ghost',disabled:busy,'aria-pressed':checked.includes(e.path)||picked===e.path,title:e.name,
+              onClick:event=>{if(pickRow(event,e)) return;setPicked(picked===e.path?null:e.path);setOperation(null);setMessage(null)},
+              style:{...line,justifyContent:'flex-start',flex:1,minWidth:0,paddingInline:'0.375rem'},
+              children:[icon('file'),jsx('span',{style:ellipsis,children:e.name})],
+            }),
+          ],
+        },e.path)),
+      }):jsx('div',{style:{flex:1},children:note(filter.trim()?'none':'empty')}),
       current.truncated && note('truncated'),
       onAction && receipt && !operation && jsx('div',{style:bar,children:
         toolbarButton(t('undo'),'discard',()=>act('restore','',receipt),busy||needsRefresh),
@@ -742,77 +818,18 @@ function FolderListing({side,current,server,checked,selectable,onCheck,onVisit,o
         jsx(Button,{type:'button',size:'sm',disabled:busy,onClick:()=>{setOperation(null);setMessage(null)},children:t('cancel')}),
       ]}),
       (needsRefresh || message) && note(needsRefresh?'actionUnknown':message,'alert'),
-      rows.length?jsx('ul',{'aria-labelledby':heading,
-        onDragOver:event=>dragOver(event,''),onDragLeave:()=>setOver(null),onDrop:event=>dropOn(event,''),
-        style:{padding:'0.25rem',margin:0,listStyle:'none',overflowY:'auto',minHeight:0,flex:1,
-          outline:over===''?'1px dashed var(--ui-stroke-secondary)':'none',outlineOffset:'-1px'},
-        children:rows.map(e=>jsx('li',{
-          draggable:!busy,'data-filedeck-entry':e.path,
-          onDragStart:event=>{
-            const paths=dragPaths(e)
-            onDragPayload(side,paths)
-            event.dataTransfer.setData(DRAG_TYPE,JSON.stringify({side,paths}))
-            event.dataTransfer.setData('text/plain',e.name)
-            event.dataTransfer.effectAllowed='copy'
-          },
-          onDragEnd:onDragEnd,
-          onContextMenu:event=>{event.preventDefault();event.stopPropagation();onMenu(event,e,dragPaths(e))},
-          onDragOver:e.isDirectory?event=>dragOver(event,e.path):undefined,
-          onDrop:e.isDirectory?event=>dropOn(event,e.path):undefined,
-          style:{...line,gap:'0.25rem',padding:'0 0.125rem',borderRadius:'0.25rem',
-            background:e.isDirectory&&over===e.path?'var(--ui-editor-surface-background)':'transparent'},
-          children:[
-            selectable&&jsx('input',{type:'checkbox',checked:checked.includes(e.path),disabled:busy,'aria-label':e.name,
-              onChange:()=>onCheck(e.path),style:{margin:0,flex:'0 0 auto'}}),
-            e.isDirectory?jsxs(Button,{
-              type:'button',variant:'ghost',disabled:busy,onClick:()=>visit(e.path),title:e.name,
-              style:{...line,justifyContent:'flex-start',flex:1,minWidth:0,paddingInline:'0.375rem'},
-              children:[icon('folder'),jsx('span',{style:ellipsis,children:e.name})],
-            }):(onAction||onClose)?jsxs(Button,{type:'button',variant:'ghost',disabled:busy,'aria-pressed':picked===e.path,title:e.name,
-              onClick:()=>{setPicked(picked===e.path?null:e.path);setOperation(null);setMessage(null)},
-              style:{...line,justifyContent:'flex-start',flex:1,minWidth:0,paddingInline:'0.375rem'},
-              children:[icon('file'),jsx('span',{style:ellipsis,children:e.name})],
-            }):jsxs('span',{title:e.name,style:{...line,color:secondary,padding:'0.375rem',flex:1,minWidth:0},
-              children:[icon('file'),jsx('span',{style:ellipsis,children:e.name})],
-            }),
-          ],
-        },e.path)),
-      }):note(filter.trim()?'none':'empty'),
+      selection&&jsx('div',{'data-filedeck-selection':side,role:'status','aria-live':'polite',
+        title:selection.blocked?t(selection.blocked):`${t('copyTo',selection.dest)} · ${t('keyboardCopy')}`,
+        style:{...bar,borderTop:`1px solid ${stroke}`,flexShrink:0,fontSize:'0.75rem',color:selection.blocked?secondary:'var(--ui-text-primary)'},
+        children:jsx('span',{style:{minWidth:0,overflowWrap:'anywhere',maxHeight:'5lh',overflowY:'auto'},children:selection.blocked?
+          `${t('selected',selection.count)} · ${t(selection.blocked)}`:
+          `${t('selected',selection.count)} · ${t('copyTo',selection.dest)}`})}),
     ]}):note(current.status,current.status==='loading'?'status':'alert'),
   ]})
 }
 
-function ServerExplorer({side,state,display,onClose,onServerSelect,dropZone,listing}){
+function Explorer({side,hidden,serverMode,state,display,current,model,local,readOnly,compact,checked,onCheck,onCheckRange,selection,onKeyCopy,onMenu,onDropAt,onDragPayload,onDragEnd,isInternalDrag,onDragFeedback,onVisit,onReload,onClose,onChoose,onServerMode,onAction,onServerSelect,onPasteFiles,dropZone,viewToggle}){
   const t=usePluginI18n(ID)
-  const {catalog,current,notice}=state
-  return jsxs('div',{style:{display:'flex',flexDirection:'column',minHeight:0,minWidth:0,flex:1},children:[
-    jsxs('div',{style:{...line,padding:'0.25rem 0.375rem'},children:[
-      jsx('span',{title:display,style:{...ellipsis,flex:1,color:secondary},children:display}),
-      !current && toolbarButton(t('serverBack'),'close',onClose),
-    ]}),
-    Boolean(catalog?.roots.length) && jsx('select',{
-      'aria-label':`${t('serverRoot')}: ${t(side)}`,value:current?.grant.id??'',
-      style:{maxWidth:'calc(100% - 0.75rem)',margin:'0.25rem 0.375rem',color:'var(--ui-text-primary)',background:'var(--ui-editor-surface-background)',border:`1px solid ${stroke}`},
-      onChange:e=>onServerSelect(catalog.roots.find(r=>r.id===e.target.value)),
-      children:[jsx('option',{value:'',disabled:true,children:t('serverRoot')},'prompt'),
-        ...catalog.roots.map(r=>jsx('option',{value:r.id,children:r.name},r.id))],
-    }),
-    notice?jsx('p',{role:'status',style:{color:secondary,margin:'0.5rem'},children:t(notice)}):
-      !catalog && jsx('p',{role:'status',style:{color:secondary,margin:'0.5rem'},children:t('loading')}),
-    current?.status==='ready'&&dropZone&&jsx('span',{'data-filedeck-dropzone':'',style:{padding:'0 0.5rem',color:secondary,fontSize:'0.75rem'},children:t('dropTreeHint')}),
-    listing,
-  ]})
-}
-
-function Explorer({side,hidden,serverMode,state,display,current,model,navigation,local,checked,selectable,canTransfer,transferLabel,onCheck,onMenu,onDropAt,onDragPayload,onDragEnd,onVisit,onReload,onClose,onChoose,onServerMode,onTransfer,onAction,onServerSelect,onPasteFiles,dropZone}){
-  const t=usePluginI18n(ID)
-  const handleDragOver=event=>{
-    const types=event.dataTransfer?.types??[]
-    if(types.includes(DRAG_TYPE)||types.includes('Files')){
-      event.preventDefault()
-      if(event.dataTransfer) event.dataTransfer.dropEffect='copy'
-    }
-  }
   const handleDrop=event=>{
     if(!event.dataTransfer) return
     onDropAt(event,'')
@@ -821,22 +838,32 @@ function Explorer({side,hidden,serverMode,state,display,current,model,navigation
     const files=[...(event.clipboardData?.files??[])]
     if(files.length&&serverMode){event.preventDefault();onPasteFiles(files,'')}
   }
-  const listing=current?jsx(FolderListing,{side,current,server:serverMode,checked,selectable,onCheck,onVisit,onReload,onClose,onAction,onMenu,onDropAt,onDragPayload,onDragEnd,onTransfer,transferLabel,canTransfer},JSON.stringify([current.grant.id,current.path])):null
-  return jsx('div',{id:regionFor(side),hidden,
-    onDragOver:handleDragOver,onDrop:handleDrop,onPaste:handlePaste,
+  const listing=current?jsx(FolderListing,{side,current,server:serverMode,readOnly,checked,onCheck,onCheckRange,selection,onVisit,onReload,onClose,onAction,onMenu,onDropAt,onDragPayload,onDragEnd,isInternalDrag,onDragFeedback},JSON.stringify([current.grant.id,current.path])):null
+  const roots=state.catalog?.roots??[]
+  const message=serverMode?(state.notice??(!state.catalog?'loading':null)):local.notice[side]
+  const deviceLabel=serverMode?display:t('deviceLocal')
+  const device=serverMode&&roots.length?jsx('select',{
+    'data-filedeck-device':side,'aria-label':`${t('serverRoot')}: ${t(side)}`,title:display,value:current?.grant.id??'',
+    style:{flex:1,minWidth:0,height:'1.5rem',paddingInline:'0.25rem',font:'inherit',color:'var(--ui-text-primary)',background:'var(--ui-editor-surface-background)',border:`1px solid ${stroke}`,borderRadius:'0.25rem'},
+    onChange:e=>onServerSelect(roots.find(r=>r.id===e.target.value)),
+    children:[jsx('option',{value:'',disabled:true,children:t('serverRoot')},'prompt'),...roots.map(r=>jsx('option',{value:r.id,children:r.name},r.id))],
+  }):jsx('span',{'data-filedeck-device':side,title:deviceLabel,style:{...ellipsis,flex:1,color:secondary},children:!serverMode&&compact?t('deviceShort'):deviceLabel})
+  return jsxs('div',{id:regionFor(side),hidden,'data-filedeck-dropzone':dropZone?'':undefined,
+    onDragEnter:onDragFeedback,onDragOver:onDragFeedback,onDrop:handleDrop,onPaste:handlePaste,
+    onKeyDown:event=>{if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();onKeyCopy()}},
     style:{display:hidden?'none':'flex',flexDirection:'column',flex:'1 1 11rem',minWidth:0,minHeight:0,overflow:'auto',border:`1px solid ${stroke}`,borderRadius:'0.375rem'},
-    children:serverMode?
-      jsx(ServerExplorer,{side,state,display,onClose,onServerSelect,dropZone,
-        listing:current?jsx(FolderListing,{side,current,server:true,checked,selectable,onCheck,onVisit,onReload,onClose,onAction,onMenu,onDropAt,onDragPayload,onDragEnd,onTransfer,transferLabel,canTransfer},JSON.stringify([current.grant.id,current.path])):null}):
-      jsxs('div',{style:{display:'flex',flexDirection:'column',minHeight:0,flex:1},children:[
-        jsxs('div',{style:{...line,justifyContent:'flex-end',paddingInline:'0.375rem'},children:[
-          !current&&jsx('span',{style:{...ellipsis,flex:1,color:secondary},children:t('sampleFolder')}),
-          toolbarButton(`${t('choose')}: ${t(side)}`,'folder-opened',onChoose,local.picking),
+    children:[
+      jsxs('div',{'data-filedeck-row':'device',style:{...line,padding:'0.25rem 0.375rem',flexShrink:0},children:[
+        serverMode&&jsx('span',{title:display,style:{flex:'0 0 auto',display:'flex'},children:icon('server')}),
+        device,
+        !serverMode&&toolbarButton(`${t('choose')}: ${t(side)}`,'folder-opened',onChoose,local.picking),
+        serverMode?toolbarButton(t('serverBack'),'device-desktop',onClose):
           toolbarButton(`${t('serverChoose')}: ${t(side)}`,'server',()=>onServerMode(true)),
-        ]}),
-        local.notice[side]&&jsx('p',{role:'alert',style:{color:secondary,margin:'0.25rem 0.5rem'},children:t(local.notice[side])}),
-        current?listing:jsx(DemoExplorer,{model,side}),
+        viewToggle,
       ]}),
+      listing??(!serverMode?jsx(DemoExplorer,{model,side}):null),
+      message&&jsx('p',{role:serverMode?'status':'alert',style:{color:secondary,margin:'0.25rem 0.5rem'},children:t(message)}),
+    ],
   })
 }
 
@@ -850,11 +877,26 @@ function FileDeck({ model, navigation, ctx }) {
   const [menu,setMenu]=useState(null)
   const [notice,setNotice]=useState(null)
   const [preparing,setPreparing]=useState(false)
+  const [compact,setCompact]=useState(false)
+  const [compactSide,setCompactSide]=useState('source')
+  const paneRef=useRef(null)
+  const singleView=dual&&compact
+  const switchTo=other(compactSide)
   const menuRef=useRef(null)
   const dragRef=useRef(null)
   const seq=useRef(0)
   const alive=useRef(false)
   useEffect(()=>{alive.current=true; return ()=>{alive.current=false}},[])
+  useEffect(()=>{
+    const observer=new ResizeObserver(([entry])=>{
+      const {width}=entry.contentRect
+      if(width>0) setCompact(width<COMPACT_WIDTH)
+    })
+    observer.observe(paneRef.current)
+    return ()=>observer.disconnect()
+  },[])
+  useEffect(()=>{if(compact) setMenu(null)},[compact])
+  useEffect(()=>{if(!singleView) setNotice(value=>value==='compactHint'?null:value)},[singleView])
   useValue(host.state.connectionId)
   useValue(host.state.profile)
   useValue(host.state.gateway)
@@ -901,18 +943,33 @@ function FileDeck({ model, navigation, ctx }) {
     })
   }
   const clearSide=side=>setPicked(prev=>({...prev,[side]:{key:null,paths:[]}}))
-  const displayFor=side=>{
+  const checkRange=(side,paths,additive)=>{
+    const row=sideLoc(side)
+    if(!row) return
+    const key=locKey(row)
+    setPicked(prev=>{
+      const cur=prev[side].key===key?prev[side].paths:[]
+      const next=[...new Set(additive?[...cur,...paths]:paths)]
+      return {...prev,[side]:{key,paths:next}}
+    })
+  }
+  const serverLabel=()=>{
     const [connection,profile]=JSON.parse(route)
     return `${t('server')} · ${profile||'default'}${connection&&connection!=='local'?` · ${connection}`:''}`
   }
-  const menuLabel=side=>{
-    const row=sideLoc(other(side))
-    return row?[row.kind==='server'?row.root.name:row.grant.name,row.path].filter(Boolean).join(' / '):t('copyUnavailable')
-  }
-  const openMenu=(side,event,entry,paths)=>{
-    event.preventDefault()
+
+  const readOnlyFor=side=>{
     const row=sideLoc(side)
-    if(row&&picked[side].key!==locKey(row)) setPicked(prev=>({...prev,[side]:{key:locKey(row),paths}}))
+    return Boolean(row&&row.kind==='server'&&row.root.writable!==true)
+  }
+  const targetName=side=>{
+    const row=sideLoc(other(side))
+    return row?[row.kind==='server'?row.root.name:row.grant.name,row.path].filter(Boolean).join(' / '):null
+  }
+  const menuLabel=side=>targetName(side)??t('copyUnavailable')
+  const openMenu=(side,event,paths)=>{
+    event.preventDefault()
+    if(compact) {if(dual) setNotice('compactHint'); return}
     setMenu({side,paths,x:event.clientX,y:event.clientY})
   }
   const refresh=side=>{
@@ -949,19 +1006,37 @@ function FileDeck({ model, navigation, ctx }) {
     if(to.kind==='server') return prepareServerDirs(ctx,{grant:to.root},to.catalog,rels,{dirs:dirRels,live:()=>alive.current&&gatewayScope()===route})
     return prepareLocalDirs(ctx,to.grant.id,[...rels,...dirRels])
   }
+  const copyBlocked=(side,paths)=>{
+    if(!paths.length) return 'copyUnavailable'
+    const from=sideLoc(side),to=sideLoc(other(side))
+    if(!from||!to||from.status!=='ready'||to.status!=='ready') return 'copyUnavailable'
+    if(compact) return 'compactHint'
+    if(other(side)==='target'&&!model.get().dual) return 'copyUnavailable'
+    if(to.kind==='server'&&to.root.writable!==true) return 'targetReadOnly'
+    if(to.kind==='server'&&to.catalog?.chunkTransfer!==true) return 'copyUnsupported'
+    if(from.kind==='server'&&!from.catalog) return 'copyUnsupported'
+    if(to.kind==='local'&&(typeof ctx.files?.beginWrite!=='function'||typeof ctx.files?.writeChunk!=='function'||typeof ctx.files?.commitWrite!=='function')) return 'copyUnsupported'
+    if(from.kind==='local'&&typeof ctx.files?.readChunk!=='function') return 'copyUnsupported'
+    return null
+  }
+  const selectionFor=side=>{
+    const paths=checkedFor(side)
+    if(!paths.length) return null
+    return {count:paths.length,dest:targetName(side),blocked:copyBlocked(side,paths)}
+  }
+  const copyChecked=side=>{
+    const paths=checkedFor(side)
+    if(paths.length) void copy(side,paths,'')
+  }
   const copy=async (side,paths,into='')=>{
     if(preparing||!paths.length) return
+    if(gatewayScope()!==route) return
+    const blocked=copyBlocked(side,paths)
+    if(blocked){setNotice(blocked); return}
     const from=sideLoc(side),to=sideLoc(other(side))
-    if(!from||!to||from.status!=='ready'||to.status!=='ready'){setNotice('copyUnavailable'); return}
-    if(other(side)==='target'&&!model.get().dual){setNotice('copyUnavailable'); return}
-    if(to.kind==='server'&&to.root.writable!==true){setNotice('targetReadOnly'); return}
-    if(to.kind==='server'&&to.catalog?.chunkTransfer!==true){setNotice('copyUnsupported'); return}
-    if(from.kind==='server'&&!from.catalog){setNotice('copyUnsupported'); return}
-    if(to.kind==='local'&&(typeof ctx.files?.beginWrite!=='function'||typeof ctx.files?.writeChunk!=='function'||typeof ctx.files?.commitWrite!=='function')){setNotice('copyUnsupported'); return}
-    if(from.kind==='local'&&typeof ctx.files?.readChunk!=='function'){setNotice('copyUnsupported'); return}
     const entries=from.entries.filter(e=>paths.includes(e.path))
     if(!entries.length) return
-    if(gatewayScope()!==route) return
+    clearSide(side)
     setPreparing(true)
     setNotice(null)
     try {
@@ -988,6 +1063,7 @@ function FileDeck({ model, navigation, ctx }) {
         scopeFrom:from.kind==='server'?from.catalog.scope:null,
       }
       queue.run(specs.map(spec=>({...base,...spec,key:`c:${side}:${joinRel(into,spec.rel)}:${++seq.current}`})),runJob)
+      if(!specs.length&&dirs.length&&gatewayScope()===route&&targetOk(base)) refresh(base.side)
     } catch {if(alive.current) setNotice('prepareFail')}
     finally {if(alive.current) setPreparing(false)}
   }
@@ -1023,14 +1099,32 @@ function FileDeck({ model, navigation, ctx }) {
       if(!live()) return
       enqueueFiles(side,files.map(file=>({...file,rel:joinRel(into,file.rel)})),into)
       if(dirs.length) refresh(side)
-      if(!files.length&&dirs.length) setNotice('dropFoldersDone')
     } catch {if(live()) setNotice('dropFolderFail')}
     finally {if(alive.current) setPreparing(false)}
+  }
+  // Browsers protect the payload until drop and may omit the custom MIME in
+  // flight. Use the same in-window fallback both for feedback and for routing.
+  const isInternalDrag=data=>Boolean(data?.types?.includes(DRAG_TYPE)||(dragRef.current&&!data?.types?.includes('Files')))
+  const dragFeedback=(side,event)=>{
+    const data=event.dataTransfer
+    if(!data) return false
+    const payload=dragRef.current
+    const row=sideLoc(side)
+    const internal=isInternalDrag(data)
+    const external=!internal&&data.types?.includes('Files')
+    if(!internal&&!external) return false
+    event.stopPropagation()
+    const allowed=!preparing&&gatewayScope()===route&&(internal
+      ? payload&&other(payload.side)===side&&!copyBlocked(payload.side,payload.paths)
+      : row?.kind==='server'&&row.status==='ready'&&row.root.writable===true&&row.catalog?.chunkTransfer===true)
+    data.dropEffect=allowed?'copy':'none'
+    if(allowed) event.preventDefault()
+    return Boolean(allowed)
   }
   const dropAt=(side,event,into)=>{
     const data=event.dataTransfer
     const raw=data?.getData?.(DRAG_TYPE)
-    if((data?.types?.includes(DRAG_TYPE))||(dragRef.current&&!data?.types?.includes('Files'))){
+    if(isInternalDrag(data)){
       event.preventDefault()
       let payload=dragRef.current
       if(raw){try {payload=JSON.parse(raw)} catch {}}
@@ -1046,20 +1140,7 @@ function FileDeck({ model, navigation, ctx }) {
       void externalDrop(side,data,into)
     }
   }
-  const canTransfer=side=>{
-    const from=sideLoc(side),to=sideLoc(other(side))
-    if(!from||!to||from.status!=='ready'||to.status!=='ready') return false
-    if(side==='source'&&!dual) return false
-    if(from.kind==='server'&&to.kind==='server') return Boolean(from.catalog)&&to.root.writable===true&&to.catalog?.chunkTransfer===true
-    if(to.kind==='server') return to.root.writable===true&&to.catalog?.chunkTransfer===true
-    if(to.kind==='local') return typeof ctx.files?.beginWrite==='function'&&typeof ctx.files?.writeChunk==='function'&&typeof ctx.files?.commitWrite==='function'&&(from.kind==='server'||typeof ctx.files?.readChunk==='function')
-    return false
-  }
-  const transferLabel=side=>{
-    const otherKind=sideLoc(other(side))?.kind
-    if(otherKind==='server') return sideLoc(side)?.kind==='server'?'streamServer':'streamUpload'
-    return otherKind==='local'&&sideLoc(side)?.kind==='local'?'streamLocal':'streamDownload'
-  }
+
   const actServer=async (side,op,path,name)=>{
     const row=sideLoc(side)
     if(!row||row.kind!=='server'||!row.catalog||row.root.writable!==true||gatewayScope()!==route) return {ok:false,error:'not-granted'}
@@ -1071,33 +1152,61 @@ function FileDeck({ model, navigation, ctx }) {
     })
   }
   const activeJobs=queue.jobs.some(job=>queue.isActive(job))
+  const visibleJobs=queue.jobs
+  const toggleSide=singleView?compactSide:dual?'target':'source'
+  const viewToggle=jsx(Tip,{label,children:jsx(Button,{
+    type:'button',size:'icon',variant:'ghost','aria-label':label,'data-filedeck-view-toggle':'',
+    'aria-controls':compact?`${ID}-compact-switch`:regionFor('target'),'aria-expanded':dual,
+    onClick:event=>{
+      const restoreFocus=document.activeElement===event.currentTarget
+      const state=model.get()
+      setCompactSide('source')
+      model.set({...state,dual:!state.dual})
+      navigation.persist()
+      if(restoreFocus) requestAnimationFrame(()=>paneRef.current?.querySelector('[data-filedeck-view-toggle]')?.focus())
+    },
+    style:compact?{flex:'0 0 auto',width:'1.75rem',minWidth:0}:{flex:'0 0 auto'},
+    children:icon(dual?'chevron-left':'chevron-right'),
+  })})
   return jsxs('section', {
     'aria-label': 'FileDeck für Hermes',
+    ref: paneRef,
     style: { minWidth: 0, minHeight: 0, height: '100%', display: 'flex', flexDirection: 'column', fontSize: '0.8125rem' },
     children: [
-      jsx('header', {
-        style: { ...line, justifyContent: 'flex-end', padding: '0.25rem 0.5rem' },
-        children: jsx(Tip, { label, children: jsx(Button, {
-            type: 'button', size: 'icon', variant: 'ghost', 'aria-label': label,
-            'aria-controls': regionFor('target'), 'aria-expanded': dual, onClick: () => { const state = model.get(); model.set({ ...state, dual: !state.dual }); navigation.persist() },
-            style: { flex: '0 0 auto' }, children: icon(dual ? 'chevron-left' : 'chevron-right'),
-        }) }),
+      compact&&jsxs('div',{
+        style:{...line,paddingInline:'0.125rem'},
+        children:[jsx(Tip,{label:t('dockHint'),children:jsx('span',{
+          'data-filedeck-dock-hint':'',tabIndex:0,role:'img','aria-label':t('dockHint'),
+          style:{...line,justifyContent:'center',flex:'1 0 1rem',minHeight:'1.5rem',color:secondary,cursor:'context-menu'},
+          children:icon('layout'),
+        })}),
+        jsx('div',{id:`${ID}-compact-switch`,hidden:!singleView,style:{display:singleView?'flex':'none',minWidth:0,flex:4},children:
+        singleView&&jsx(Tip,{label:`${t('switchView',t(switchTo))}. ${t('compactHint')}`,children:jsx(Button,{
+        type:'button',size:'sm',variant:'ghost','data-filedeck-view-switch':'',
+        'aria-label':t('switchView',t(switchTo)),'aria-description':t('compactHint'),'aria-controls':regionFor(switchTo),
+        onClick:()=>setCompactSide(switchTo),style:{flex:1,minWidth:0,paddingInline:'0.125rem'},
+        children:jsx('span',{style:ellipsis,children:t(compactSide)}),
+      })})})],
       }),
       jsxs('div', {
-        style: { display: 'flex', flexWrap: 'wrap', alignContent: 'stretch', gap: '0.5rem', overflow: 'hidden', minHeight: 0, minWidth: 0, flex: 1, padding: '0.5rem' },
+        style: { display: 'flex', flexWrap: 'wrap', alignContent: 'stretch', gap: '0.5rem', overflow: 'hidden', minHeight: 0, minWidth: 0, flex: 1, padding: compact ? '0.125rem 0.125rem 0.25rem' : '0.25rem 0.5rem 0.5rem' },
         children: sides.map(side=>{
           const row=sideLoc(side)
           const serverMode=Boolean(serverModes[side])
           const state=serverStates[side]
           const checked=checkedFor(side)
           return jsx(Explorer,{
-            side,hidden:side==='target'&&!dual,serverMode,state,
-            display:displayFor(side),current:row,model,navigation,local,checked,
-            selectable:Boolean(row&&sideLoc(other(side))),
-            canTransfer:canTransfer(side),transferLabel:transferLabel(side),
+            side,hidden:singleView ? side!==compactSide : side==='target'&&!dual,serverMode,state,
+            display:serverLabel(),current:row,model,local,checked,
+            readOnly:readOnlyFor(side),compact,
+            viewToggle:side===toggleSide?viewToggle:null,
             onCheck:path=>check(side,path),
-            onMenu:(event,entry,paths)=>openMenu(side,event,entry,paths),
+            onCheckRange:(paths,additive)=>checkRange(side,paths,additive),
+            selection:selectionFor(side),
+            onKeyCopy:()=>copyChecked(side),
+            onMenu:(event,paths)=>openMenu(side,event,paths),
             onDropAt:(event,into)=>dropAt(side,event,into),
+            isInternalDrag,onDragFeedback:event=>dragFeedback(side,event),
             onDragPayload:(from,paths)=>{dragRef.current={side:from,paths}},
             onDragEnd:()=>{dragRef.current=null},
             onVisit:path=>{if(row){clearSide(side);serverMode?void state.visit(row.root,path):navigation.navigate(side,path)}},
@@ -1105,7 +1214,6 @@ function FileDeck({ model, navigation, ctx }) {
             onClose:()=>{clearSide(side);serverMode?setServerModes(modes=>({...modes,[side]:false})):navigation.revoke(side)},
             onChoose:()=>{clearSide(side);navigation.choose(side)},
             onServerMode:value=>{clearSide(side);setServerModes(modes=>({...modes,[side]:value}))},
-            onTransfer:sideLoc(other(side))?()=>void copy(side,checked,''):undefined,
             onAction:serverMode?(row&&row.root.writable===true?(op,path,name)=>actServer(side,op,path,name):null):
               (row&&typeof ctx.files?.trash==='function'?(_op,path)=>navigation.trash(side,row.row,path):null),
             onServerSelect:root=>{clearSide(side);void state.visit(root,'')},
@@ -1114,18 +1222,17 @@ function FileDeck({ model, navigation, ctx }) {
           },side)
         }),
       }),
-      jsxs('div',{style:{display:'flex',flexDirection:'column',gap:'0.25rem',padding:'0 0.5rem 0.5rem'},children:[
-        (preparing||notice)&&jsx('span',{role:'alert',style:{color:notice?'var(--ui-text-primary)':secondary},children:t(preparing?'preparing':notice)}),
-        queue.jobs.length>0&&jsxs('div',{style:{display:'flex',flexDirection:'column',gap:'0.125rem',borderTop:`1px solid ${stroke}`,paddingTop:'0.25rem'},children:[
-          queue.jobs.map(job=>jsx(JobRow,{job,t,onCancel:queue.cancelJob,onRetry:queue.retry,onAlternate:queue.setAlternate,onSkip:queue.skip},job.id)),
-          jsx('span',{role:'status',children:t('queueDone',queue.jobs.filter(job=>job.status==='done').length,queue.jobs.length)}),
+      (preparing||notice||visibleJobs.length>0)&&jsxs('div',{'data-filedeck-transfer-status':'',style:{display:'flex',flexDirection:'column',gap:'0.25rem',padding:'0 0.5rem 0.5rem',maxHeight:'40%',overflowY:'auto'},children:[
+        (preparing||notice)&&jsxs('div',{style:line,children:[jsx('span',{role:notice?'alert':'status',style:{flex:1,color:notice?'var(--ui-text-primary)':secondary},children:t(preparing?'preparing':notice)}),notice&&!preparing&&toolbarButton(t('dismissQueue'),'close',()=>setNotice(null))]}),
+        visibleJobs.length>0&&jsxs('div',{style:{display:'flex',flexDirection:'column',gap:'0.125rem',borderTop:`1px solid ${stroke}`,paddingTop:'0.25rem'},children:[
+          visibleJobs.map(job=>jsx(JobRow,{job,t,onCancel:queue.cancelJob,onRetry:queue.retry,onAlternate:queue.setAlternate,onSkip:queue.skip},job.id)),
           jsxs('div',{style:line,children:[
             activeJobs&&jsx(Button,{type:'button',size:'sm',onClick:queue.cancelAll,children:t('cancelAll')}),
-            !activeJobs&&jsx(Button,{type:'button',size:'sm',onClick:()=>{queue.clear();setPicked({source:{key:null,paths:[]},target:{key:null,paths:[]}})},children:t('dismissQueue')}),
+            !activeJobs&&jsx(Button,{type:'button',size:'sm',onClick:queue.clear,children:t('dismissQueue')}),
           ]}),
         ]}),
       ]}),
-      menu&&jsxs('div',{ref:menuRef,role:'menu',style:{
+      menu&&!compact&&jsxs('div',{ref:menuRef,role:'menu',style:{
         position:'fixed',left:Math.min(menu.x,Math.max(0,(typeof innerWidth==='number'?innerWidth:1200)-240)),top:Math.min(menu.y,Math.max(0,(typeof innerHeight==='number'?innerHeight:800)-80)),
         zIndex:70,display:'flex',flexDirection:'column',minWidth:'10rem',padding:'0.125rem',borderRadius:'0.25rem',
         border:`1px solid ${stroke}`,background:'var(--ui-editor-surface-background)',boxShadow:'0 4px 12px rgba(0,0,0,0.35)',
@@ -1152,7 +1259,7 @@ export default {
     ctx.i18n.register(text)
     ctx.register({
       id: 'pane', area: 'panes', title: 'FileDeck',
-      data: { placement: 'right', dock: { pane: 'workspace', pos: 'right' }, collapsible: true },
+      data: { placement: 'right', dockEdge: 'right', dock: { pane: 'workspace', pos: 'right' }, collapsible: true, keepTabWhenAlone: true },
       render: () => jsx(FileDeck, { model, navigation, ctx }),
     })
     void navigation.restore()

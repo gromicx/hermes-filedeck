@@ -1,4 +1,6 @@
-# FileDeck for Hermes Desktop
+# FileDeck for Hermes Desktop — experimental
+
+**Historical custom-Hermes variant.** For the official unmodified Hermes Desktop, use `main`. See [the two Hermes patches and exact source base](hermes-patches/README.md) before following the older notes below.
 
 **Work in progress · `0.1.0-alpha.1` · Linux test environments only.** An independent community project, not affiliated with or endorsed by Nous Research. FileDeck adds a dockable file pane; it does not replace the built-in Explorer.
 
